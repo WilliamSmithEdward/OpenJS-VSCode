@@ -3,7 +3,7 @@
  * Activity Bar Launchpad view + run/REPL/Go-to-Test commands.
  */
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import { companionPaths, isTestFilePath, starterTestSource } from './core/testrunner';
@@ -45,6 +45,14 @@ export const GROUPS: { label: string; actions: Action[] }[] = [
       { label: 'Run All Tests', tip: 'Runs all discovered Vitest, Jest, and node --test suites in the Testing view.', icon: 'run-all', command: 'testing.runAll' },
       { label: 'Go to Test', tip: 'Switches between a JS/TS file and its companion test file, or offers to create one.', icon: 'go-to-file', command: 'openjs.goToTest', onFile: true },
       { label: 'Open Test Explorer', tip: 'Focuses the Testing view.', icon: 'beaker', command: 'workbench.view.testing.focus' },
+    ],
+  },
+  {
+    label: 'npm',
+    actions: [
+      { label: 'Install', tip: 'Runs npm install in the workspace folder.', icon: 'cloud-download', command: 'openjs.npm', args: ['install'] },
+      { label: 'Update', tip: 'Runs npm update in the workspace folder.', icon: 'sync', command: 'openjs.npm', args: ['update'] },
+      { label: 'Run Script...', tip: 'Picks and runs a script from package.json.', icon: 'play-circle', command: 'openjs.npm', args: ['run'] },
     ],
   },
   {
@@ -99,6 +107,14 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusBar.command = 'openjs.openSettings';
 
+  const langSelector: vscode.DocumentSelector = [...JS_TS_LANGS].map((language) => ({ language }));
+  const targetStatus = vscode.languages.createLanguageStatusItem('openjs.target', langSelector);
+  targetStatus.name = vscode.l10n.t('JS/TS Target');
+  targetStatus.command = { title: vscode.l10n.t('Open Settings'), command: 'openjs.openSettings' };
+  const indexStatus = vscode.languages.createLanguageStatusItem('openjs.index', langSelector);
+  indexStatus.name = vscode.l10n.t('OpenJS Index');
+  indexStatus.command = { title: vscode.l10n.t('Reindex'), command: 'openjs.reindex' };
+
   const refreshStatus = async (): Promise<void> => {
     activeExe = nodeExecutable();
     detectedVersion = await probeNodeVersion(activeExe);
@@ -116,13 +132,20 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
       + `_${vscode.l10n.t('Click to open OpenJS Settings')}_`,
     );
     statusBar.show();
+    targetStatus.text = target;
+    targetStatus.detail = workspace.index.tsconfig.target
+      ? vscode.l10n.t('From tsconfig.json')
+      : vscode.l10n.t('From openjs.js.target');
+    indexStatus.busy = workspace.indexing;
+    indexStatus.text = workspace.indexing ? vscode.l10n.t('Indexing') : indexed;
     void vscode.commands.executeCommand('setContext', 'openjs.nodeFound', Boolean(detectedVersion));
     changed.fire();
   };
 
   void refreshStatus();
 
-  const needsTrust = new Set(['openjs.runFile', 'openjs.startRepl', 'openjs.debugFile', 'openjs.profileFile', 'openjs.analyseWorkspace']);
+  const needsTrust = new Set(['openjs.runFile', 'openjs.startRepl', 'openjs.debugFile', 'openjs.profileFile', 'openjs.analyseWorkspace', 'openjs.npm']);
+  const settingsAction = GROUPS.find((g) => g.label === 'Workspace')?.actions.find((a) => a.command === 'openjs.openSettings');
   const manageTrust: Action = { label: 'Manage Workspace Trust', tip: 'Manage workspace trust settings.', icon: 'shield', command: 'workbench.trust.manage' };
 
   const tree: vscode.TreeDataProvider<Row> = {
@@ -144,7 +167,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
                 detail: detectedVersion,
                 icon: 'pass',
                 tooltip: `${activeExe} -v`,
-                action: GROUPS[4].actions[4],
+                action: settingsAction,
               }
             : vscode.workspace.isTrusted
               ? {
@@ -153,7 +176,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
                   icon: 'warning',
                   warn: true,
                   tooltip: vscode.l10n.t("The Node.js executable '{0}' did not run. Select to open OpenJS Settings.", activeExe),
-                  action: GROUPS[4].actions[4],
+                  action: settingsAction,
                 }
               : {
                   status: 'Node.js',
@@ -207,6 +230,8 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   return [
     changed,
     statusBar,
+    targetStatus,
+    indexStatus,
     workspace.onDidChange(() => void refreshStatus()),
     vscode.window.onDidChangeActiveTextEditor(() => changed.fire()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -244,6 +269,57 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
       if (!vscode.workspace.isTrusted) return;
       const term = vscode.window.createTerminal({ name: 'Node.js REPL', shellPath: nodeExecutable() });
       term.show();
+    }),
+
+    vscode.commands.registerCommand('openjs.npm', async (sub?: string) => {
+      if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage(vscode.l10n.t('Running npm is disabled in an untrusted workspace.'));
+        return;
+      }
+      const folder = activeFolder();
+      if (!folder) {
+        void vscode.window.showWarningMessage(vscode.l10n.t('Open a workspace folder to run npm.'));
+        return;
+      }
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      let args: string[];
+      let label: string;
+      if (sub === 'install' || sub === 'update') {
+        args = [sub];
+        label = `npm ${sub}`;
+      } else {
+        const pkgPath = join(folder.uri.fsPath, 'package.json');
+        let scripts: Record<string, string> = {};
+        if (existsSync(pkgPath)) {
+          try {
+            const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
+            if (parsed.scripts && typeof parsed.scripts === 'object') scripts = parsed.scripts;
+          } catch {
+            // ignore malformed package.json
+          }
+        }
+        const names = Object.keys(scripts);
+        if (names.length === 0) {
+          void vscode.window.showInformationMessage(vscode.l10n.t('No scripts found in package.json.'));
+          return;
+        }
+        const picked = await vscode.window.showQuickPick(
+          names.map((n) => ({ label: n, description: scripts[n] })),
+          { title: vscode.l10n.t('Run npm Script'), placeHolder: vscode.l10n.t('Select a script from package.json') },
+        );
+        if (!picked) return;
+        args = ['run', picked.label];
+        label = `npm run ${picked.label}`;
+      }
+      const task = new vscode.Task(
+        { type: 'openjs', task: label },
+        folder,
+        label,
+        'OpenJS',
+        new vscode.ShellExecution(npmBin, args, { cwd: folder.uri.fsPath }),
+      );
+      task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
+      await vscode.tasks.executeTask(task);
     }),
 
     vscode.commands.registerCommand('openjs.goToTest', async (resource?: vscode.Uri) => {

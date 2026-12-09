@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Index } from './index';
 import { openDoc, Service } from './service';
+import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
 
@@ -62,5 +63,16 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     ]);
 
     expect(starterTestSource('./models', 'models')).toContain("describe('models'");
+  });
+
+  it('derives Stimulus controller identifiers and scans data-controller / data-action template references', () => {
+    expect(stimulusIdentifier('app/javascript/controllers/hello_controller.js')).toBe('hello');
+    expect(stimulusIdentifier('resources/js/controllers/admin/user_profile_controller.ts')).toBe('admin--user-profile');
+    expect(stimulusIdentifier('src/utils/format.ts')).toBeUndefined();
+
+    const html = `<div data-controller="hello admin--user-profile"><button data-action="click->hello#greet submit->admin--user-profile#save:prevent"></button></div>`;
+    const refs = scanStimulusTemplate(html);
+    expect(refs.filter((r) => r.kind === 'controller').map((r) => r.controller)).toEqual(['hello', 'admin--user-profile']);
+    expect(refs.filter((r) => r.kind === 'action').map((r) => `${r.controller}#${r.method}`)).toEqual(['hello#greet', 'admin--user-profile#save']);
   });
 });

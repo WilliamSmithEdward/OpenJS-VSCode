@@ -13,6 +13,7 @@ import {
   TOKEN_MODIFIERS, TOKEN_TYPES,
   type Doc, type SemanticTokenInfo,
 } from './core/service';
+import { stimulusIdentifier } from './core/stimulus';
 import type { Sym, SymKind } from './core/symbols';
 import { versionErrors } from './core/versions';
 import type { Tools } from './tools';
@@ -315,6 +316,63 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     }, DIAGNOSTIC_DELAY_MS));
   };
 
+  const referencesForSym = async (sym: Sym, includeDeclaration = false): Promise<vscode.Location[]> => {
+    const locations: vscode.Location[] = [];
+    const ownerInfo = index.files.get(sym.uri);
+    const controllerId = ownerInfo && !ownerInfo.isDts ? stimulusIdentifier(ownerInfo.relPath) : undefined;
+
+    if (sym.name === 'default') {
+      // For anonymous default exports (`export default class extends Controller`),
+      // count default imports of this module rather than literal occurrences of `default`.
+      if (ownerInfo) {
+        for (const file of index.files.values()) {
+          if (file.uri === sym.uri || file.isDts) continue;
+          for (const imp of file.imports) {
+            if (imp.imported !== 'default') continue;
+            const resolved = index.resolveModule(file, imp.specifier);
+            if (resolved.some((f) => f.uri === sym.uri)) {
+              const text = await workspace.textAt(file.uri);
+              if (text) {
+                locations.push(new vscode.Location(vscode.Uri.parse(file.uri), rangeOf(text, { start: imp.start, end: imp.end })));
+              }
+            }
+          }
+        }
+      }
+      if (includeDeclaration) {
+        const loc = await locationOf(sym);
+        if (loc) locations.push(loc);
+      }
+    } else {
+      for (const uri of workspace.candidateUris(sym.name)) {
+        const candidate = await workspace.docAt(uri);
+        if (!candidate) continue;
+        for (const r of service.referencesInDoc(candidate, sym.name)) {
+          if (!includeDeclaration && uri === sym.uri && r.start === sym.nameStart && r.end === sym.nameEnd) {
+            continue;
+          }
+          locations.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
+        }
+      }
+    }
+
+    if (controllerId) {
+      const templateRefs = sym.kind === 'class'
+        ? workspace.stimulusControllerRefs(controllerId)
+        : sym.kind === 'method'
+          ? workspace.stimulusActionRefs(controllerId, sym.name)
+          : [];
+      for (const ref of templateRefs) {
+        const text = await workspace.textAt(ref.uri);
+        if (text) {
+          locations.push(new vscode.Location(vscode.Uri.parse(ref.uri), rangeOf(text, ref)));
+        }
+      }
+    }
+
+    return locations;
+  };
+
   const allReferences = async (document: vscode.TextDocument, position: vscode.Position): Promise<vscode.Location[]> => {
     const doc = workspace.doc(document);
     const offset = document.offsetAt(position);
@@ -327,16 +385,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     }
     const sym = resolved.syms[0];
     if (!sym) return [];
-
-    const locations: vscode.Location[] = [];
-    for (const uri of workspace.candidateUris(sym.name)) {
-      const candidate = await workspace.docAt(uri);
-      if (!candidate) continue;
-      for (const r of service.referencesInDoc(candidate, sym.name)) {
-        locations.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
-      }
-    }
-    return locations;
+    return referencesForSym(sym, true);
   };
 
   const disposables: vscode.Disposable[] = [
@@ -700,17 +749,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       async resolveCodeLens(lens) {
         if (!(lens instanceof CountLens)) return lens;
         if (lens.kind === 'references') {
-          const locs: vscode.Location[] = [];
-          for (const uri of workspace.candidateUris(lens.sym.name)) {
-            const candidate = await workspace.docAt(uri);
-            if (!candidate) continue;
-            for (const r of service.referencesInDoc(candidate, lens.sym.name)) {
-              if (uri === lens.sym.uri && r.start === lens.sym.nameStart && r.end === lens.sym.nameEnd) {
-                continue;
-              }
-              locs.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
-            }
-          }
+          const locs = await referencesForSym(lens.sym, false);
           const count = locs.length;
           lens.command = {
             title: count === 1 ? vscode.l10n.t('1 reference') : vscode.l10n.t('{0} references', count),
@@ -729,8 +768,9 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           const base = service.overrideTarget(lens.sym);
           if (base) {
             const loc = await locationOf(base);
+            const isInterface = base.container ? index.findType(base.container)?.kind === 'interface' : false;
             lens.command = {
-              title: vscode.l10n.t('overrides {0}', base.fqn),
+              title: isInterface ? vscode.l10n.t('implements {0}', base.fqn) : vscode.l10n.t('overrides {0}', base.fqn),
               command: loc ? 'editor.action.goToLocations' : '',
               arguments: loc ? [lens.document.uri, lens.range.start, [loc], 'goto'] : undefined,
             };
