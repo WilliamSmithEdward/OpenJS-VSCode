@@ -29,7 +29,7 @@ describe('Property-based fuzzing & manifest invariants', () => {
           expect(b).toEqual(a);
         }
       }),
-      { numRuns: 250 },
+      { numRuns: Number(process.env.OPENJS_PROPERTY_RUNS) || 250 },
     );
   });
 

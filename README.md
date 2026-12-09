@@ -1,5 +1,14 @@
 # OpenJS
 
+[![Marketplace version](https://vsmarketplacebadges.dev/version-short/WilliamSmithE.openjs.svg)](https://marketplace.visualstudio.com/items?itemName=WilliamSmithE.openjs)
+[![Installs](https://vsmarketplacebadges.dev/installs-short/WilliamSmithE.openjs.svg)](https://marketplace.visualstudio.com/items?itemName=WilliamSmithE.openjs)
+[![Rating](https://vsmarketplacebadges.dev/rating-short/WilliamSmithE.openjs.svg)](https://marketplace.visualstudio.com/items?itemName=WilliamSmithE.openjs&ssr=false#review-details)
+[![CI](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/ci.yml)
+[![Security](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/security.yml)
+[![Malware scan](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/malware-scan.yml/badge.svg?branch=main)](https://github.com/WilliamSmithEdward/OpenJS-VSCode/actions/workflows/malware-scan.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/WilliamSmithEdward/OpenJS-VSCode/badge)](https://scorecard.dev/viewer/?uri=github.com/WilliamSmithEdward/OpenJS-VSCode)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/WilliamSmithEdward/OpenJS-VSCode/blob/main/LICENSE)
+
 Fast, MIT-licensed JavaScript and TypeScript language intelligence, step
 debugging, testing, and profiling for VS Code, with zero third-party runtime
 dependencies, no account, no telemetry, and no paid tier.

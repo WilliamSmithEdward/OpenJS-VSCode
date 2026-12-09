@@ -9,6 +9,8 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older runs. A push to main waits
+# for the run before it, and only the newest waiting run starts.
 concurrency:
   group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -31,9 +33,14 @@ jobs:
       - name: Install
         run: npm ci
 
+      # Type check, bundle, the l10n bundle check and the engine's unit tests.
       - name: Check
         run: npm run check
 
+      - name: Test security report failure handling
+        run: node --test security-report.test.mjs
+
+  # The extension in a real VS Code, against a copy of fixtures/workspace.
   integration:
     name: Integration tests
     runs-on: ubuntu-24.04
@@ -51,6 +58,8 @@ jobs:
       - name: Install
         run: npm ci
 
+      # VS Code is the current stable release, not a pin (.vscode-test.mjs):
+      # the extension has to work in the editor people run.
       - name: Run the integration suite
         run: xvfb-run -a npm run test:integration
 
