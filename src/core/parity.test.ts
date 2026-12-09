@@ -5,6 +5,8 @@ import { codeActions } from './actions';
 import { check } from './checks';
 import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
+import { parseJsDoc } from './jsdoc';
+import { moveImportEdits } from './move';
 import { folds, importLinks } from './ranges';
 import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
@@ -291,6 +293,30 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const objOff = src.indexOf('return { n }');
     const toConcise = codeActions(doc, { start: objOff, end: objOff }, [], service);
     expect(toConcise.some((a) => a.title === 'Convert to concise expression body' && a.edits[0]?.text === '({ n })')).toBe(true);
+  });
+
+  it('updates re-exports, dynamic imports, and moved-file relative imports on rename, and parses JSDoc @example/@see', () => {
+    const caller = openDoc(
+      'file:///src/index.ts',
+      `export { helper } from './old';\nconst lazy = import('./old');\n`,
+      'src/index.ts',
+      'src/index',
+    );
+    const callerEdits = moveImportEdits(caller, 'src/old.ts', 'src/lib/newName.ts');
+    expect(callerEdits.map((e) => e.text)).toEqual(["'./lib/newName'", "'./lib/newName'"]);
+
+    const movedSelf = openDoc(
+      'file:///src/lib/newName.ts',
+      `import { base } from './base';\n`,
+      'src/lib/newName.ts',
+      'src/lib/newName',
+    );
+    const selfEdits = moveImportEdits(movedSelf, 'src/old.ts', 'src/lib/newName.ts');
+    expect(selfEdits.map((e) => e.text)).toEqual(["'../base'"]);
+
+    const notes = parseJsDoc(`/**\n * Formats a value.\n * @example\n * format(42);\n * @see https://example.com/docs\n */`);
+    expect(notes?.examples).toEqual(['format(42);']);
+    expect(notes?.see).toEqual(['https://example.com/docs']);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

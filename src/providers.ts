@@ -101,6 +101,16 @@ function formatDocBody(
   if (notes?.throws?.length) {
     parts.push(`${vscode.l10n.t('Exceptions:')}  \n${notes.throws.map((t) => `\`${t.type}\`${t.text ? ` ${t.text}` : ''}`).join('  \n')}`);
   }
+  if (notes?.examples?.length) {
+    for (const ex of notes.examples) {
+      const fenced = ex.startsWith('```') ? ex : `\`\`\`ts\n${ex}\n\`\`\``;
+      parts.push(`${vscode.l10n.t('Example:')}  \n${fenced}`);
+    }
+  }
+  if (notes?.see?.length) {
+    const seeItems = notes.see.map((s) => (/^https?:\/\//i.test(s) ? `[${s}](${s})` : `\`${s}\``)).join(', ');
+    parts.push(`${vscode.l10n.t('See:')} ${seeItems}`);
+  }
   if (docsUrl) {
     parts.push(`[${vscode.l10n.t('Documentation')}](${docsUrl})`);
   }
@@ -430,6 +440,12 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           const md = new vscode.MarkdownString();
           md.appendCodeblock(`${fKey.detail ? `${fKey.detail} ` : ''}${fKey.name}`, 'text');
           md.appendMarkdown(`**${title}**: ${vscode.l10n.t('{0} reference(s) in workspace', uses.length)}`);
+          if (fKey.kind === 'env') {
+            const envFiles = [...new Set(workspace.envKeyLocations(fKey.name).map((l) => workspace.relPathFor(vscode.Uri.parse(l.uri))))];
+            if (envFiles.length > 0) {
+              md.appendMarkdown(`\n\n${vscode.l10n.t('Defined in:')} ${envFiles.map((f) => `\`${f}\``).join(', ')}`);
+            }
+          }
           return new vscode.Hover(md, rangeOf(doc, fKey));
         }
         const info = service.hover(doc, offset);

@@ -1,8 +1,10 @@
 /**
  * Computes workspace import specifier updates when a JS/TS file is moved or
- * renamed. Pure core module with zero `vscode` imports.
+ * renamed (covering static imports, re-exports, dynamic `import()`, and the
+ * moved file's own relative specifiers). Pure core module with zero `vscode` imports.
  */
 import type { CoreEdit } from './actions';
+import { importLinks } from './ranges';
 import { relativeImportSpecifier, type Doc } from './service';
 import { normalizeModulePath, resolveSpecifierCandidates, type TsConfig } from './tsconfig';
 
@@ -13,21 +15,31 @@ export function moveImportEdits(
   tsconfig?: TsConfig,
 ): CoreEdit[] {
   const oldKey = normalizeModulePath(oldRelPath);
+  const newKey = normalizeModulePath(newRelPath);
+  const docKey = normalizeModulePath(doc.info.relPath);
+  const isMovedFile = docKey === oldKey || docKey === newKey;
   const edits: CoreEdit[] = [];
-  const seen = new Set<number>();
 
-  for (const imp of doc.info.imports) {
-    if (seen.has(imp.specifierStart)) continue;
-    const candidates = resolveSpecifierCandidates(doc.info.relPath, imp.specifier, tsconfig);
+  for (const link of importLinks(doc)) {
+    const quoteStart = Math.max(0, link.start - 1);
+    const quoteEnd = Math.min(doc.src.length, link.end + 1);
+    const quote = doc.src[quoteStart] === '"' ? '"' : "'";
+    if (isMovedFile) {
+      if (!link.specifier.startsWith('.')) continue;
+      const targetKey = resolveSpecifierCandidates(oldRelPath, link.specifier, tsconfig)[0];
+      if (!targetKey || targetKey === oldKey) continue;
+      const nextSpec = relativeImportSpecifier(newRelPath, `${targetKey}.ts`);
+      if (nextSpec !== link.specifier) {
+        edits.push({ start: quoteStart, end: quoteEnd, text: `${quote}${nextSpec}${quote}` });
+      }
+      continue;
+    }
+    const candidates = resolveSpecifierCandidates(doc.info.relPath, link.specifier, tsconfig);
     if (candidates.includes(oldKey)) {
-      seen.add(imp.specifierStart);
-      const quote = doc.src[imp.specifierStart] === '"' ? '"' : "'";
       const nextSpec = relativeImportSpecifier(doc.info.relPath, newRelPath);
-      edits.push({
-        start: imp.specifierStart,
-        end: imp.specifierEnd,
-        text: `${quote}${nextSpec}${quote}`,
-      });
+      if (nextSpec !== link.specifier) {
+        edits.push({ start: quoteStart, end: quoteEnd, text: `${quote}${nextSpec}${quote}` });
+      }
     }
   }
   return edits;
