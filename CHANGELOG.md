@@ -1,10 +1,12 @@
 # Changelog
 
-## 1.0.1
+## 1.1.0
 
-- **CodeLens & Stimulus References**: Emit `references` CodeLenses above class and interface methods and properties, refresh CodeLenses automatically on index/config changes, distinguish `implements` vs `overrides` lenses, resolve anonymous default exports via module imports, and index Stimulus (`data-controller` / `data-action`) template references across HTML, Blade, ERB, Twig, Handlebars, Nunjucks, Vue, and Svelte templates.
+- **Stimulus Intelligence**: Full Stimulus controller support including `data-controller`, `data-action`, and `data-<controller>-target` reference counting, bidirectional template Go to Definition, Hover, and Completion across HTML, Blade, ERB, Twig, Handlebars, Nunjucks, Vue, Svelte, and PHP templates, plus synthesized controller properties (`this.element`, `static targets` -> `*Target` / `*Targets` / `has*Target`, `static values` -> `*Value` / `has*Value`, `static classes` -> `*Class` / `*Classes` / `has*Class`) with full DOM typing.
+- **CodeLens & References**: Emit `references` CodeLenses above class and interface methods and properties, refresh CodeLenses automatically on index/config changes, distinguish `implements` vs `overrides` lenses, and resolve anonymous default-exported classes via module imports.
+- **JSDoc, Built-in Stubs & MDN Links**: Added `/**` auto-JSDoc snippet completion above declarations, cleaner formatted completion docs, concise one-line JSDoc descriptions across `stubs/es.d.ts`, `stubs/dom.d.ts`, and `stubs/node.d.ts`, and split MDN JavaScript Global Objects vs Web API documentation links.
+- **Editor Productivity**: Added `.env*` key-name-only indexing (never retaining values) for `process.env.` completion and Go to Definition, `tsconfig.json` / `jsconfig.json` `paths` alias completion inside import specifiers, `package.json` clickable file links and npm package hover links, and Quick Fixes for `Add 'async' modifier` and `Prefix '<name>' with '_'`.
 - **Sidebar & UI Parity**: Collapse Launchpad groups by default with persistent group IDs, add `npm` Launchpad group (`Install`, `Update`, `Run Script...`), add untrusted-workspace status/action indicators, add JS/TS Target and Index Language Status items, add Explorer context menu actions (`Run`, `Debug`, `Profile`, `Open V8 CPU Profile...`), and add `Reload Profile` and Collapse All to the Profile view.
-- **Built-in Stub Descriptions**: Added concise one-line JSDoc descriptions for every built-in class, interface, method, property, constant, and function across `stubs/es.d.ts`, `stubs/dom.d.ts`, and `stubs/node.d.ts` so Quick Info hovers always describe built-in symbols.
 - **Reliability**: Raised Vitest timeout for the daily 200,000-run `fast-check` fuzzing suite.
 
 ## 1.0.0
