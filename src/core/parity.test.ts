@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Index } from './index';
-import { openDoc, Service } from './service';
+import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
@@ -74,5 +74,12 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const refs = scanStimulusTemplate(html);
     expect(refs.filter((r) => r.kind === 'controller').map((r) => r.controller)).toEqual(['hello', 'admin--user-profile']);
     expect(refs.filter((r) => r.kind === 'action').map((r) => `${r.controller}#${r.method}`)).toEqual(['hello#greet', 'admin--user-profile#save']);
+
+    const jsDoc = docsPage({ kind: 'class', name: 'Array', fqn: 'Array', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(jsDoc).toBe('https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array');
+    const webDoc = docsPage({ kind: 'function', name: 'fetch', fqn: 'fetch', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(webDoc).toBe('https://developer.mozilla.org/en-US/docs/Web/API/fetch');
+    const nodeDoc = docsPage({ kind: 'function', name: 'readFile', fqn: 'node:fs.readFile', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(nodeDoc).toBe('https://nodejs.org/api/fs.html');
   });
 });

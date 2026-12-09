@@ -10,10 +10,10 @@ import { frameworkKeyAt } from './core/frameworks';
 import { globToRegExp, matchesAny } from './core/glob';
 import { folds, importLinks, selections, todos } from './core/ranges';
 import {
-  TOKEN_MODIFIERS, TOKEN_TYPES,
+  formatSignature, TOKEN_MODIFIERS, TOKEN_TYPES,
   type Doc, type SemanticTokenInfo,
 } from './core/service';
-import { stimulusIdentifier } from './core/stimulus';
+import { scanStimulusTemplate, stimulusIdentifier } from './core/stimulus';
 import type { Sym, SymKind } from './core/symbols';
 import { versionErrors } from './core/versions';
 import type { Tools } from './tools';
@@ -976,6 +976,94 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       }
     }),
   ];
+
+  // Bidirectional Stimulus template intelligence (Go to Definition, Hover, Completion)
+  // inside HTML, Blade, ERB, Twig, Handlebars, Vue, Svelte, and PHP templates.
+  const TEMPLATE_SELECTOR: vscode.DocumentSelector = [
+    'html', 'blade', 'erb', 'twig', 'handlebars', 'vue', 'svelte', 'php',
+  ].map((language) => ({ language }));
+
+  const findStimulusController = (controllerId: string): Sym | undefined => {
+    const target = controllerId.toLowerCase();
+    for (const file of index.files.values()) {
+      if (file.isDts) continue;
+      if (stimulusIdentifier(file.relPath) === target) {
+        return file.symbols.find((s) => s.kind === 'class') ?? file.symbols[0];
+      }
+    }
+    return undefined;
+  };
+
+  const stimulusTargetAt = (document: vscode.TextDocument, position: vscode.Position): { sym: Sym; range: vscode.Range } | undefined => {
+    const text = document.getText();
+    if (!text.includes('data-controller') && !text.includes('data-action')) return undefined;
+    const offset = document.offsetAt(position);
+    const hit = scanStimulusTemplate(text).find((r) => offset >= r.start && offset <= r.end);
+    if (!hit) return undefined;
+    const cls = findStimulusController(hit.controller);
+    if (!cls) return undefined;
+    const sym = hit.kind === 'action' && hit.method
+      ? cls.members?.find((m) => m.kind === 'method' && m.name === hit.method)
+      : cls;
+    if (!sym) return undefined;
+    return { sym, range: new vscode.Range(document.positionAt(hit.start), document.positionAt(hit.end)) };
+  };
+
+  disposables.push(
+    vscode.languages.registerDefinitionProvider(TEMPLATE_SELECTOR, {
+      async provideDefinition(document, position) {
+        const hit = stimulusTargetAt(document, position);
+        if (!hit) return undefined;
+        return locationOf(hit.sym);
+      },
+    }),
+    vscode.languages.registerHoverProvider(TEMPLATE_SELECTOR, {
+      provideHover(document, position) {
+        const hit = stimulusTargetAt(document, position);
+        if (!hit) return undefined;
+        return new vscode.Hover(
+          formatQuickInfo(formatSignature(hit.sym), hit.sym.summary, hit.sym.notes, hit.sym.deprecated),
+          hit.range,
+        );
+      },
+    }),
+    vscode.languages.registerCompletionItemProvider(TEMPLATE_SELECTOR, {
+      provideCompletionItems(document, position) {
+        const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+        const actionMatch = /data-action\s*=\s*["'][^"']*(?:->|\s|^)([a-z0-9][a-z0-9_-]*)#([A-Za-z0-9_$]*)$/i.exec(linePrefix);
+        if (actionMatch) {
+          const cls = findStimulusController(actionMatch[1]);
+          if (!cls?.members) return undefined;
+          return cls.members
+            .filter((m) => m.kind === 'method' && m.name !== 'constructor')
+            .map((m) => {
+              const item = new vscode.CompletionItem(m.name, vscode.CompletionItemKind.Method);
+              item.detail = formatSignature(m);
+              if (m.summary) item.documentation = new vscode.MarkdownString(m.summary);
+              return item;
+            });
+        }
+        const ctrlMatch = /data-controller\s*=\s*["'][^"']*$/i.exec(linePrefix);
+        if (ctrlMatch) {
+          const items: vscode.CompletionItem[] = [];
+          const seen = new Set<string>();
+          for (const file of index.files.values()) {
+            if (file.isDts) continue;
+            const id = stimulusIdentifier(file.relPath);
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            const cls = file.symbols.find((s) => s.kind === 'class');
+            const item = new vscode.CompletionItem(id, vscode.CompletionItemKind.Class);
+            item.detail = file.relPath;
+            if (cls?.summary) item.documentation = new vscode.MarkdownString(cls.summary);
+            items.push(item);
+          }
+          return items;
+        }
+        return undefined;
+      },
+    }, '#', '"', "'", ' '),
+  );
 
   // Check already-open JS/TS documents
   vscode.workspace.textDocuments.forEach(checkDocument);

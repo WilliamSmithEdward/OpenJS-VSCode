@@ -159,11 +159,25 @@ const PRIMITIVE_TO_INTERFACE: Record<string, string> = {
   boolean: 'Boolean',
 };
 
-const MDN_GLOBALS = new Set([
-  'Array', 'Object', 'String', 'Number', 'Promise', 'Map', 'Set', 'RegExp',
-  'Date', 'Error', 'Math', 'JSON', 'URL', 'URLSearchParams', 'Headers',
-  'Response', 'AbortController', 'fetch', 'setTimeout', 'setInterval',
-  'console', 'parseInt', 'parseFloat', 'structuredClone',
+const MDN_JS_GLOBALS = new Set([
+  'Array', 'Object', 'String', 'Number', 'Promise', 'Map', 'Set', 'WeakMap',
+  'WeakSet', 'RegExp', 'Date', 'Error', 'TypeError', 'RangeError',
+  'SyntaxError', 'ReferenceError', 'AggregateError', 'Math', 'JSON',
+  'ArrayBuffer', 'Uint8Array', 'Intl', 'Reflect', 'parseInt', 'parseFloat',
+  'isNaN', 'isFinite', 'encodeURI', 'encodeURIComponent', 'decodeURI',
+  'decodeURIComponent',
+]);
+
+const MDN_WEB_APIS = new Set([
+  'URL', 'URLSearchParams', 'Headers', 'Response', 'RequestInit',
+  'AbortController', 'AbortSignal', 'HTMLElement', 'DOMTokenList',
+  'DOMStringMap', 'Document', 'Window', 'Event', 'CustomEvent',
+  'KeyboardEvent', 'MouseEvent', 'HTMLInputElement', 'HTMLFormElement',
+  'FormData', 'Blob', 'TextEncoder', 'TextDecoder', 'WebSocket',
+  'Performance', 'Console', 'console', 'document', 'window', 'performance',
+  'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+  'queueMicrotask', 'structuredClone', 'requestAnimationFrame',
+  'cancelAnimationFrame', 'atob', 'btoa',
 ]);
 
 export function docsPage(sym: Sym): string | undefined {
@@ -172,8 +186,11 @@ export function docsPage(sym: Sym): string | undefined {
     return `https://nodejs.org/api/${mod}.html`;
   }
   const root = sym.container ?? sym.name;
-  if (MDN_GLOBALS.has(root)) {
+  if (MDN_JS_GLOBALS.has(root)) {
     return `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${root}`;
+  }
+  if (MDN_WEB_APIS.has(root)) {
+    return `https://developer.mozilla.org/en-US/docs/Web/API/${root}`;
   }
   return undefined;
 }
