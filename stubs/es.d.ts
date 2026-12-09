@@ -148,6 +148,18 @@ declare interface Array<T> {
   flat(depth?: number): unknown[];
   /** Returns the element at the specified relative index (supports negative indices). */
   at(index: number): T | undefined;
+  /** Returns the last element that satisfies the provided testing function. */
+  findLast(predicate: (value: T, index: number, obj: T[]) => unknown): T | undefined;
+  /** Returns the index of the last element that satisfies the provided testing function. */
+  findLastIndex(predicate: (value: T, index: number, obj: T[]) => unknown): number;
+  /** Returns a new array with elements in reversed order without mutating the original. */
+  toReversed(): T[];
+  /** Returns a new array with elements sorted without mutating the original. */
+  toSorted(compareFn?: (a: T, b: T) => number): T[];
+  /** Returns a new array with elements removed/replaced without mutating the original. */
+  toSpliced(start: number, deleteCount?: number, ...items: T[]): T[];
+  /** Returns a new array with the element at the given index replaced by value. */
+  with(index: number, value: T): T[];
 }
 
 /** Static factory and predicate methods on the global Array object. */
@@ -178,6 +190,14 @@ declare interface ObjectConstructor {
   freeze<T>(o: T): Readonly<T>;
   /** Determines whether an object has a property with the specified name. */
   hasOwn(o: object, v: PropertyKey): boolean;
+  /** Creates a new object using an existing object as its prototype. */
+  create(o: object | null): unknown;
+  /** Defines a new property directly on an object, or modifies an existing property. */
+  defineProperty<T>(o: T, p: PropertyKey, attributes: Record<string, unknown>): T;
+  /** Determines whether two values are the same value (SameValue algorithm). */
+  is(value1: unknown, value2: unknown): boolean;
+  /** Groups elements of an iterable according to string keys returned by a callback. */
+  groupBy<K extends PropertyKey, T>(items: Iterable<T>, keySelector: (item: T, index: number) => K): Record<K, T[]>;
 }
 /** The global Object constructor and helper namespace. */
 declare const Object: ObjectConstructor;
@@ -204,6 +224,10 @@ declare interface PromiseConstructor {
   resolve<T>(value: T | Promise<T>): Promise<T>;
   /** Creates a new rejected promise for the provided reason. */
   reject<T = never>(reason?: unknown): Promise<T>;
+  /** Resolves as soon as any of the promises in the iterable fulfills. */
+  any<T>(values: Iterable<T | Promise<T>>): Promise<T>;
+  /** Returns an object containing a new Promise and its `resolve` and `reject` functions. */
+  withResolvers<T>(): { promise: Promise<T>; resolve: (value: T | Promise<T>) => void; reject: (reason?: unknown) => void };
 }
 /** The global Promise constructor. */
 declare const Promise: PromiseConstructor;
@@ -248,6 +272,16 @@ declare interface Set<T> {
   values(): Iterable<T>;
   /** Executes a provided function once for each value in the Set. */
   forEach(callbackfn: (value: T, value2: T, set: Set<T>) => void): void;
+  /** Returns a new Set containing elements present in either this Set or other. */
+  union<U>(other: Set<U>): Set<T | U>;
+  /** Returns a new Set containing elements present in both this Set and other. */
+  intersection<U>(other: Set<U>): Set<T & U>;
+  /** Returns a new Set containing elements in this Set that are not in other. */
+  difference<U>(other: Set<U>): Set<T>;
+  /** Returns true if all elements in this Set are also in other. */
+  isSubsetOf(other: Set<unknown>): boolean;
+  /** Returns true if all elements in other are also in this Set. */
+  isSupersetOf(other: Set<unknown>): boolean;
 }
 
 /** Represents a regular expression pattern for matching text. */
@@ -294,6 +328,20 @@ declare interface Date {
   toLocaleString(): string;
 }
 
+/** Static methods for creating and parsing Date timestamps. */
+declare interface DateConstructor {
+  /** Creates a new Date representing the current date and time or the given value. */
+  new (value?: number | string | Date): Date;
+  /** Returns the number of milliseconds elapsed since the Unix epoch (1970-01-01T00:00:00Z). */
+  now(): number;
+  /** Parses a string representation of a date and returns milliseconds since the Unix epoch. */
+  parse(s: string): number;
+  /** Returns the number of milliseconds since the Unix epoch for the given UTC components. */
+  UTC(year: number, monthIndex: number, date?: number, hours?: number, minutes?: number, seconds?: number, ms?: number): number;
+}
+/** The global Date constructor. */
+declare const Date: DateConstructor;
+
 /** Base error object thrown when a runtime error occurs. */
 declare interface Error {
   /** The error type name (e.g. "TypeError"). */
@@ -304,6 +352,53 @@ declare interface Error {
   stack?: string;
   /** The underlying cause of this error, if provided. */
   cause?: unknown;
+}
+/** Represents an error when an operation could not be performed, typically when a value is not of the expected type. */
+declare class TypeError implements Error {
+  /** The error name ("TypeError"). */
+  name: string;
+  /** A human-readable description of the error. */
+  message: string;
+  /** Creates a new TypeError with an optional message and options. */
+  constructor(message?: string, options?: { cause?: unknown });
+}
+/** Represents an error when a numeric value or parameter is outside its valid range. */
+declare class RangeError implements Error {
+  /** The error name ("RangeError"). */
+  name: string;
+  /** A human-readable description of the error. */
+  message: string;
+  /** Creates a new RangeError with an optional message and options. */
+  constructor(message?: string, options?: { cause?: unknown });
+}
+/** Represents an error when trying to interpret syntactically invalid code. */
+declare class SyntaxError implements Error {
+  /** The error name ("SyntaxError"). */
+  name: string;
+  /** A human-readable description of the error. */
+  message: string;
+  /** Creates a new SyntaxError with an optional message and options. */
+  constructor(message?: string, options?: { cause?: unknown });
+}
+/** Represents an error when a non-existent variable is referenced. */
+declare class ReferenceError implements Error {
+  /** The error name ("ReferenceError"). */
+  name: string;
+  /** A human-readable description of the error. */
+  message: string;
+  /** Creates a new ReferenceError with an optional message and options. */
+  constructor(message?: string, options?: { cause?: unknown });
+}
+/** Represents several errors wrapped in a single error (e.g. thrown by `Promise.any()`). */
+declare class AggregateError implements Error {
+  /** The error name ("AggregateError"). */
+  name: string;
+  /** A human-readable description of the error. */
+  message: string;
+  /** The array of individual errors wrapped by this AggregateError. */
+  errors: unknown[];
+  /** Creates a new AggregateError wrapping an iterable of errors. */
+  constructor(errors: Iterable<unknown>, message?: string, options?: { cause?: unknown });
 }
 
 /** Built-in object with mathematical constants and functions. */

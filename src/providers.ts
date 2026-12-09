@@ -10,7 +10,7 @@ import { frameworkKeyAt } from './core/frameworks';
 import { globToRegExp, matchesAny } from './core/glob';
 import { folds, importLinks, selections, todos } from './core/ranges';
 import {
-  TOKEN_MODIFIERS, TOKEN_TYPES,
+  openDoc, TOKEN_MODIFIERS, TOKEN_TYPES,
   type Doc, type SemanticTokenInfo,
 } from './core/service';
 import { stimulusIdentifier } from './core/stimulus';
@@ -77,15 +77,12 @@ class CountLens extends vscode.CodeLens {
   }
 }
 
-function formatQuickInfo(
-  signature: string,
+function formatDocBody(
   summary?: string,
   notes?: Sym['notes'],
   deprecated?: boolean,
   docsUrl?: string,
-): vscode.MarkdownString {
-  const md = new vscode.MarkdownString();
-  md.appendCodeblock(signature, 'typescript');
+): string {
   const parts: string[] = [];
   if (deprecated) {
     parts.push(`**${vscode.l10n.t('Deprecated.')}**${typeof notes?.deprecated === 'string' ? ` ${notes.deprecated}` : ''}`);
@@ -106,9 +103,20 @@ function formatQuickInfo(
   if (docsUrl) {
     parts.push(`[${vscode.l10n.t('Documentation')}](${docsUrl})`);
   }
-  if (parts.length > 0) {
-    md.appendMarkdown(parts.join('\n\n'));
-  }
+  return parts.join('\n\n');
+}
+
+function formatQuickInfo(
+  signature: string,
+  summary?: string,
+  notes?: Sym['notes'],
+  deprecated?: boolean,
+  docsUrl?: string,
+): vscode.MarkdownString {
+  const md = new vscode.MarkdownString();
+  md.appendCodeblock(signature, 'typescript');
+  const body = formatDocBody(summary, notes, deprecated, docsUrl);
+  if (body) md.appendMarkdown(body);
   return md;
 }
 
@@ -439,7 +447,10 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           const item = new vscode.CompletionItem(c.label, KINDS[c.kind][1]);
           item.detail = c.detail;
           if (c.deprecated) item.tags = [vscode.CompletionItemTag.Deprecated];
-          if (c.sym?.summary) item.documentation = formatQuickInfo(c.sym.name, c.sym.summary, c.sym.notes, c.sym.deprecated);
+          if (c.sym && (c.sym.summary || c.sym.notes || c.sym.deprecated)) {
+            const body = formatDocBody(c.sym.summary, c.sym.notes, c.sym.deprecated);
+            if (body) item.documentation = new vscode.MarkdownString(body);
+          }
           if (c.autoImport) {
             const stmt = c.autoImport.isDefault
               ? `import ${c.autoImport.name} from '${c.autoImport.specifier}';\n`
@@ -450,6 +461,58 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         });
       },
     }, '.', "'", '"', '/'),
+
+    // `/**` above a declaration offers its JSDoc snippet: summary, @param, and @returns.
+    vscode.languages.registerCompletionItemProvider(SELECTOR, {
+      provideCompletionItems(document, position) {
+        const line = document.lineAt(position.line).text;
+        const before = /\/\*\*$/.exec(line.slice(0, position.character));
+        const after = /^\s*(\*\/)?\s*$/.exec(line.slice(position.character));
+        if (!before || !after) return undefined;
+        const lineEnd = document.offsetAt(new vscode.Position(position.line, line.length));
+        const src = document.getText();
+        const closedSrc = after[1] ? src : `${src.slice(0, lineEnd)} */${src.slice(lineEnd)}`;
+        const doc = openDoc(document.uri.toString(), closedSrc, workspace.relPathFor(document.uri), '');
+        const searchFrom = after[1] ? lineEnd : lineEnd + 3;
+        const allSyms: Sym[] = [];
+        for (const s of doc.info.symbols) {
+          allSyms.push(s);
+          for (const m of s.members ?? []) allSyms.push(m);
+        }
+        const target = allSyms
+          .filter((s) => s.start >= searchFrom && /^\s*$/.test(closedSrc.slice(searchFrom, s.start)))
+          .sort((a, b) => a.start - b.start)[0];
+        if (!target) return undefined;
+
+        const escape = (text: string): string => text.replace(/[$}\\]/g, '\\$&');
+        let stop = 1;
+        const tags: string[] = [];
+        for (const p of target.params ?? []) {
+          tags.push(`@param ${escape(p.name)} \${${++stop}}`);
+        }
+        if ((target.kind === 'function' || target.kind === 'method') && target.type !== 'void') {
+          tags.push(`@returns \${${++stop}}`);
+        }
+        const body = ['/**', ' * ${1}', ...(tags.length ? tags.map((t) => ` * ${t}`) : []), ' */'].join('\n');
+        const descMap: Partial<Record<SymKind, string>> = {
+          function: vscode.l10n.t('JSDoc comment for this function'),
+          method: vscode.l10n.t('JSDoc comment for this method'),
+          class: vscode.l10n.t('JSDoc comment for this class'),
+          interface: vscode.l10n.t('JSDoc comment for this interface'),
+          property: vscode.l10n.t('JSDoc comment for this property'),
+        };
+        const item = new vscode.CompletionItem(
+          { label: '/** */', description: descMap[target.kind] ?? vscode.l10n.t('JSDoc comment') },
+          vscode.CompletionItemKind.Snippet,
+        );
+        item.insertText = new vscode.SnippetString(body);
+        item.range = new vscode.Range(position.line, position.character - 3, position.line, line.length);
+        item.filterText = '/**';
+        item.sortText = '\0';
+        item.preselect = true;
+        return [item];
+      },
+    }, '*'),
 
     // Signature Help
     vscode.languages.registerSignatureHelpProvider(SELECTOR, {
