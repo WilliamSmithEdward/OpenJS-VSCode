@@ -117,7 +117,7 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
     disposables: [
       changed,
       decoType,
-      vscode.window.registerTreeDataProvider('openjs.profile', tree),
+      vscode.window.createTreeView('openjs.profile', { treeDataProvider: tree, showCollapseAll: true }),
       vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach(paint)),
 
       vscode.commands.registerCommand('openjs.profileFile', async (uri?: vscode.Uri) => {
