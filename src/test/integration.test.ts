@@ -61,11 +61,16 @@ suite('OpenJS Integration Suite', () => {
     const diags = vscode.languages.getDiagnostics(zooUri);
     assert.strictEqual(diags.length, 0, `Expected 0 diagnostics on syntax_zoo.ts, got: ${diags.map((d) => d.message).join('; ')}`);
 
-    // TODO highlight on models.ts
+    // TODO highlight and method/function reference CodeLenses on models.ts
     const modelsUri = vscode.Uri.joinPath(folder.uri, 'src', 'models.ts');
     const modelsDoc = await vscode.workspace.openTextDocument(modelsUri);
     await vscode.window.showTextDocument(modelsDoc);
     assert.ok(api.todos(modelsUri).length >= 1, 'Expected TODO decoration in models.ts');
+
+    const modelLenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', modelsUri, 20);
+    const formatLine = modelsDoc.positionAt(modelsDoc.getText().indexOf('format(user')).line;
+    const formatLens = modelLenses?.find((l) => l.range.start.line === formatLine && l.command?.title.includes('reference'));
+    assert.ok(formatLens, `Expected references CodeLens above GreeterService.format(), got: ${(modelLenses ?? []).map((l) => `${l.range.start.line}:${l.command?.title}`).join(', ')}`);
   });
 
   test('discovers tests, package.json script lenses, and opens Settings webview', async () => {

@@ -165,6 +165,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
 export function registerProviders(workspace: Workspace, tools: Tools): vscode.Disposable[] {
   const { service, index } = workspace;
   const diagnostics = vscode.languages.createDiagnosticCollection('openjs');
+  const lensesChanged = new vscode.EventEmitter<void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const cachedProblems = new Map<string, Problem[]>();
   const callables = new WeakMap<vscode.CallHierarchyItem, Sym>();
@@ -340,8 +341,15 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
   const disposables: vscode.Disposable[] = [
     diagnostics,
+    lensesChanged,
     { dispose: () => { timers.forEach((t) => clearTimeout(t)); clearTimeout(wsCheckTimer); } },
-    workspace.onDidChange(scheduleWorkspaceCheck),
+    workspace.onDidChange(() => {
+      scheduleWorkspaceCheck();
+      lensesChanged.fire();
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('openjs.codeLens')) lensesChanged.fire();
+    }),
     vscode.workspace.onDidOpenTextDocument(checkDocument),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCheck(e.document)),
     vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -659,6 +667,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
     // CodeLens (references, implementations, overrides)
     vscode.languages.registerCodeLensProvider(SELECTOR, {
+      onDidChangeCodeLenses: lensesChanged.event,
       provideCodeLenses(document) {
         const cfg = vscode.workspace.getConfiguration('openjs.codeLens', document.uri);
         const showRefs = cfg.get<boolean>('references', true);
@@ -674,10 +683,14 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
             lenses.push(new CountLens(r, document, 'implementations', sym));
           }
           for (const m of sym.members ?? []) {
+            const mr = rangeOf(doc, { start: m.nameStart, end: m.nameEnd });
+            if (showRefs && (m.kind === 'method' || m.kind === 'property')) {
+              lenses.push(new CountLens(mr, document, 'references', m));
+            }
             if (m.kind === 'method' && showOver) {
               const base = service.overrideTarget(m);
               if (base) {
-                lenses.push(new CountLens(rangeOf(doc, { start: m.nameStart, end: m.nameEnd }), document, 'overrides', m));
+                lenses.push(new CountLens(mr, document, 'overrides', m));
               }
             }
           }
@@ -687,8 +700,18 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       async resolveCodeLens(lens) {
         if (!(lens instanceof CountLens)) return lens;
         if (lens.kind === 'references') {
-          const locs = await allReferences(lens.document, lens.range.start);
-          const count = Math.max(0, locs.length - 1);
+          const locs: vscode.Location[] = [];
+          for (const uri of workspace.candidateUris(lens.sym.name)) {
+            const candidate = await workspace.docAt(uri);
+            if (!candidate) continue;
+            for (const r of service.referencesInDoc(candidate, lens.sym.name)) {
+              if (uri === lens.sym.uri && r.start === lens.sym.nameStart && r.end === lens.sym.nameEnd) {
+                continue;
+              }
+              locs.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
+            }
+          }
+          const count = locs.length;
           lens.command = {
             title: count === 1 ? vscode.l10n.t('1 reference') : vscode.l10n.t('{0} references', count),
             command: 'editor.action.showReferences',
