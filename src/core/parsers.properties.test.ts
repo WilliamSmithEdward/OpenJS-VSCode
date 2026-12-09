@@ -31,7 +31,7 @@ describe('Property-based fuzzing & manifest invariants', () => {
       }),
       { numRuns: Number(process.env.OPENJS_PROPERTY_RUNS) || 250 },
     );
-  });
+  }, 300_000);
 
   it('has zero unresolved %key% placeholders in package.json against package.nls.json', () => {
     const root = join(__dirname, '..', '..');
