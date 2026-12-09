@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -254,10 +254,23 @@
         "icon": "$(list-tree)"
       },
       {
+        "command": "openjs.profile.reload",
+        "title": "%commands.profile.reload.title%",
+        "category": "OpenJS",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "openjs.profile.close",
         "title": "%commands.profile.close.title%",
         "category": "OpenJS",
         "icon": "$(close)"
+      },
+      {
+        "command": "openjs.npm",
+        "title": "%commands.npm.title%",
+        "category": "OpenJS",
+        "icon": "$(package)",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "openjs.goToTest",
@@ -374,6 +387,26 @@
       ],
       "explorer/context": [
         {
+          "command": "openjs.runFile",
+          "when": "(resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@1"
+        },
+        {
+          "command": "openjs.debugFile",
+          "when": "(resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@2"
+        },
+        {
+          "command": "openjs.profileFile",
+          "when": "(resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@3"
+        },
+        {
+          "command": "openjs.openProfile",
+          "when": "resourceExtname == .cpuprofile",
+          "group": "z_openjs@4"
+        },
+        {
           "command": "openjs.formatFiles",
           "when": "explorerResourceIsFolder || resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact",
           "group": "z_openjs@9"
@@ -401,14 +434,19 @@
           "group": "navigation@1"
         },
         {
+          "command": "openjs.profile.reload",
+          "when": "view == openjs.profile && openjs.profileOpen",
+          "group": "navigation@2"
+        },
+        {
           "command": "openjs.openProfile",
           "when": "view == openjs.profile",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "openjs.profile.close",
           "when": "view == openjs.profile && openjs.profileOpen",
-          "group": "navigation@3"
+          "group": "navigation@4"
         }
       ]
     },

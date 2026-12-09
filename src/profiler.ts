@@ -13,6 +13,7 @@ import { activeFolder, activeJsTsFile, nodeExecutable } from './launchpad';
 
 export function registerProfiler(): { disposables: vscode.Disposable[]; shown: ReadonlyMap<string, string[]> } {
   let current: ParsedProfile | undefined;
+  let currentUri: vscode.Uri | undefined;
   let order: 'self' | 'inclusive' = 'self';
   const shown = new Map<string, string[]>();
   const changed = new vscode.EventEmitter<void>();
@@ -66,6 +67,7 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
       return;
     }
     current = parsed;
+    currentUri = uri;
     refreshAll();
   };
 
@@ -168,8 +170,13 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
         refreshAll();
       }),
 
+      vscode.commands.registerCommand('openjs.profile.reload', async () => {
+        if (currentUri) await loadFile(currentUri);
+      }),
+
       vscode.commands.registerCommand('openjs.profile.close', () => {
         current = undefined;
+        currentUri = undefined;
         refreshAll();
       }),
     ],

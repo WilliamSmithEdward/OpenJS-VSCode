@@ -10,6 +10,7 @@ import type { Span } from './core/ast';
 import { globToRegExp, matchesAny } from './core/glob';
 import { Index } from './core/index';
 import { openDoc, Service, type Doc } from './core/service';
+import { scanStimulusTemplate, stimulusIdentifier, type StimulusRef } from './core/stimulus';
 import type { FileInfo } from './core/symbols';
 import { normalizeModulePath, parseTsConfig } from './core/tsconfig';
 import { mayMention, wordFilter } from './core/words';
@@ -18,6 +19,7 @@ const BATCH = 64;
 const FOLDER_SETTLE_MS = 1000;
 const MAX_NODE_TYPES_FILES = 1500;
 const JS_TS_GLOB = '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}';
+const TEMPLATE_GLOB = '**/*.{html,htm,php,erb,twig,hbs,njk,vue,svelte}';
 const JS_TS_RE = /\.[cm]?[jt]sx?$/i;
 const decoder = new TextDecoder();
 
@@ -70,6 +72,7 @@ export class Workspace implements vscode.Disposable {
   private readonly stale = new Set<vscode.TextDocument>();
   private readonly stubs = new Set<string>();
   private readonly words = new Map<string, Uint32Array>();
+  private readonly stimulusRefs = new Map<string, StimulusRef[]>();
   private readonly reads = new Map<string, number>();
   private readonly excludes = new Map<string, RegExp[]>();
   private readonly changed = new vscode.EventEmitter<void>();
@@ -89,6 +92,13 @@ export class Workspace implements vscode.Disposable {
     const tsConfigWatcher = vscode.workspace.createFileSystemWatcher('**/{tsconfig,jsconfig}.json');
     const reloadConfig = (): void => {
       void this.loadTsConfig().then(() => this.changed.fire());
+    };
+
+    const templateWatcher = vscode.workspace.createFileSystemWatcher(TEMPLATE_GLOB);
+    const onTemplateChange = (uri: vscode.Uri): void => {
+      if (!this.excluded(uri) && this.hasStimulusControllers()) {
+        void this.indexTemplateFile(uri).then(() => this.changed.fire());
+      }
     };
 
     const deleted = new Set<string>();
@@ -148,6 +158,12 @@ export class Workspace implements vscode.Disposable {
       tsConfigWatcher.onDidCreate(reloadConfig),
       tsConfigWatcher.onDidChange(reloadConfig),
       tsConfigWatcher.onDidDelete(reloadConfig),
+      templateWatcher,
+      templateWatcher.onDidCreate(onTemplateChange),
+      templateWatcher.onDidChange(onTemplateChange),
+      templateWatcher.onDidDelete((uri) => {
+        if (this.stimulusRefs.delete(uri.toString())) this.changed.fire();
+      }),
       watcher,
       watcher.onDidCreate(fromDisk),
       watcher.onDidChange(fromDisk),
@@ -294,6 +310,7 @@ export class Workspace implements vscode.Disposable {
   private forget(uri: string): void {
     this.reads.set(uri, (this.reads.get(uri) ?? 0) + 1);
     this.words.delete(uri);
+    this.stimulusRefs.delete(uri);
     this.index.delete(uri);
   }
 
@@ -453,6 +470,14 @@ export class Workspace implements vscode.Disposable {
       // 4. Optional `node_modules/@types/*` entry stubs
       await this.indexNodeModulesTypes();
 
+      // 5. Stimulus template references (only when workspace contains Stimulus controllers)
+      if (this.hasStimulusControllers()) {
+        const templates = await vscode.workspace.findFiles(TEMPLATE_GLOB, this.excludeGlob());
+        for (let i = 0; i < templates.length; i += BATCH) {
+          await Promise.all(templates.slice(i, i + BATCH).map((f) => this.indexTemplateFile(f)));
+        }
+      }
+
       this.indexing = false;
       this.indexed = true;
       this.log.info(`Indexed ${this.index.files.size} files (${this.index.symbolCount} symbols) in ${Date.now() - t0} ms`);
@@ -460,5 +485,56 @@ export class Workspace implements vscode.Disposable {
     };
     this.ready = run();
     return this.ready;
+  }
+
+  private hasStimulusControllers(): boolean {
+    for (const info of this.index.files.values()) {
+      if (!info.isDts && stimulusIdentifier(info.relPath)) return true;
+    }
+    return false;
+  }
+
+  private async indexTemplateFile(uri: vscode.Uri): Promise<void> {
+    const key = uri.toString();
+    try {
+      const bytes = await vscode.workspace.fs.readFile(uri);
+      if (bytes.byteLength > 512_000) return;
+      const text = decoder.decode(bytes);
+      if (!text.includes('data-controller') && !text.includes('data-action')) {
+        this.stimulusRefs.delete(key);
+        return;
+      }
+      const refs = scanStimulusTemplate(text);
+      if (refs.length > 0) this.stimulusRefs.set(key, refs);
+      else this.stimulusRefs.delete(key);
+    } catch {
+      this.stimulusRefs.delete(key);
+    }
+  }
+
+  stimulusControllerRefs(controller: string): { uri: string; start: number; end: number }[] {
+    const out: { uri: string; start: number; end: number }[] = [];
+    const target = controller.toLowerCase();
+    for (const [uri, refs] of this.stimulusRefs) {
+      for (const r of refs) {
+        if (r.kind === 'controller' && r.controller === target) {
+          out.push({ uri, start: r.start, end: r.end });
+        }
+      }
+    }
+    return out;
+  }
+
+  stimulusActionRefs(controller: string, method: string): { uri: string; start: number; end: number }[] {
+    const out: { uri: string; start: number; end: number }[] = [];
+    const target = controller.toLowerCase();
+    for (const [uri, refs] of this.stimulusRefs) {
+      for (const r of refs) {
+        if (r.kind === 'action' && r.controller === target && r.method === method) {
+          out.push({ uri, start: r.start, end: r.end });
+        }
+      }
+    }
+    return out;
   }
 }
