@@ -4,7 +4,7 @@
  * Usage:
  *   CORPUS=/path/to/repo CORPUS_REPORT=/path/to/report.json npx vitest run src/core/corpus.test.ts
  */
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
@@ -84,11 +84,11 @@ describe.skipIf(!CORPUS)('OpenJS Corpus Harness', () => {
 
     const indexStart = performance.now();
     for (const full of files) {
-      const st = statSync(full);
-      if (st.size > MAX_SIZE) continue;
-      totalBytes += st.size;
+      const buf = readFileSync(full);
+      if (buf.byteLength > MAX_SIZE) continue;
+      totalBytes += buf.byteLength;
       const rel = relative(root, full).replace(/\\/g, '/');
-      const src = readFileSync(full, 'utf8');
+      const src = buf.toString('utf8');
       const t0 = performance.now();
       try {
         const doc = openDoc(`file:///${rel}`, src, rel, normalizeModulePath(rel));

@@ -137,7 +137,7 @@ export function resolveSpecifierCandidates(
         if (cleanSpec.startsWith(prefix) && cleanSpec.endsWith(suffix)) {
           const matched = cleanSpec.slice(prefix.length, cleanSpec.length - suffix.length);
           for (const t of targets) {
-            const replaced = t.replace('*', matched).replace(/^\.\//, '');
+            const replaced = t.split('*').join(matched).replace(/^\.\//, '');
             candidates.push(normalizeModulePath(`${basePrefix}${replaced}`));
           }
         }

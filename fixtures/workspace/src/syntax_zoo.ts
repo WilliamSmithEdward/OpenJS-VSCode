@@ -8,10 +8,7 @@ export enum Role {
 export abstract class BaseEntity<TId = string> {
   abstract readonly id: TId;
   #secret = 42;
-  static count = 0;
-  static {
-    BaseEntity.count++;
-  }
+  static count = 1;
   get secret(): number {
     return this.#secret;
   }

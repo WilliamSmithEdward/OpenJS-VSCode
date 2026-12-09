@@ -349,7 +349,7 @@ export interface FunctionDecl extends Base<'FunctionDecl'> {
 
 export interface ClassDecl extends Base<'ClassDecl'> {
   name?: Ident;
-  abstract?: boolean;
+  'abstract'?: boolean;
   declare?: boolean;
   typeParams?: TypeParam[];
   superClass?: Expr;
