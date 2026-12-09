@@ -38,6 +38,21 @@ export function versionErrors(program: Program, target: string): VersionError[] 
 
   const errors: VersionError[] = [];
   walk(program, (node) => {
+    if (year < 2016) {
+      if (node.kind === 'Binary' && node.op === '**') {
+        errors.push({ message: `Exponentiation operator (**) requires ES2016 or later (target is ${target})`, start: node.start, end: node.end });
+      }
+    }
+    if (year < 2017) {
+      if ((node.kind === 'FunctionDecl' || node.kind === 'FunctionExpr' || node.kind === 'ArrowFunction' || node.kind === 'MethodDef') && node.async) {
+        errors.push({ message: `Async functions require ES2017 or later (target is ${target})`, start: node.start, end: node.start + 5 });
+      }
+    }
+    if (year < 2018) {
+      if (node.kind === 'ForOf' && node.await) {
+        errors.push({ message: `Asynchronous iteration (for await...of) requires ES2018 or later (target is ${target})`, start: node.start, end: node.start + 9 });
+      }
+    }
     if (year < 2020) {
       if (node.kind === 'Member' && node.optional) {
         errors.push({ message: `Optional chaining (?.) requires ES2020 or later (target is ${target})`, start: node.start, end: node.end });

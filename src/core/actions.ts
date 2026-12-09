@@ -382,6 +382,28 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
     }
   }
 
+  // 4f. Refactor: Arrow function block body <-> concise expression body
+  const arrow = [...path].reverse().find((n): n is ArrowFunction => n.kind === 'ArrowFunction');
+  if (arrow) {
+    if (arrow.body.kind !== 'Block') {
+      const exprText = doc.src.slice(arrow.body.start, arrow.body.end);
+      out.push({
+        title: 'Convert to block body',
+        kind: 'refactor',
+        edits: [{ start: arrow.body.start, end: arrow.body.end, text: `{ return ${exprText}; }` }],
+      });
+    } else if (arrow.body.body.length === 1 && arrow.body.body[0].kind === 'Return' && arrow.body.body[0].arg) {
+      const arg = arrow.body.body[0].arg;
+      const argText = doc.src.slice(arg.start, arg.end);
+      const concise = arg.kind === 'Object' ? `(${argText})` : argText;
+      out.push({
+        title: 'Convert to concise expression body',
+        kind: 'refactor',
+        edits: [{ start: arrow.body.start, end: arrow.body.end, text: concise }],
+      });
+    }
+  }
+
   // 5. Refactor: Extract selected expression to `const` variable
   if (range.end > range.start) {
     const selected = doc.src.slice(range.start, range.end).trim();

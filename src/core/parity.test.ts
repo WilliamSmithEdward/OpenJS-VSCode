@@ -10,6 +10,7 @@ import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
+import { versionErrors } from './versions';
 
 describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP', () => {
   it('computes Type Hierarchy supertypes/subtypes and Call Hierarchy incoming/outgoing', () => {
@@ -260,6 +261,36 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const fnOff = checkSrc.indexOf('pick');
     const retActions = codeActions(checkDoc, { start: fnOff, end: fnOff + 4 }, probs, service);
     expect(retActions.some((a) => a.title === "Add explicit return type ': string'")).toBe(true);
+  });
+
+  it('emits constructor parameter inlay hints, ES2016/2017/2018 version checks, and arrow body refactors', () => {
+    const index = new Index();
+    const src = [
+      `class Point { constructor(x: number, y: number) {} }`,
+      `const p = new Point(10, 20);`,
+      `const dbl = (n: number) => n * 2;`,
+      `const obj = (n: number) => { return { n }; };`,
+      `async function run(xs: AsyncIterable<number>) { const sq = 2 ** 3; for await (const x of xs) {} }`,
+    ].join('\n');
+    const doc = openDoc('file:///src/qol3.ts', src, 'src/qol3.ts', 'src/qol3');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const hints = service.inlayHints(doc, { parameterNames: 'literals', variableTypes: false, returnTypes: false });
+    expect(hints.map((h) => h.label)).toEqual(['x:', 'y:']);
+
+    const vErrs = versionErrors(doc.program, 'ES2015').map((e) => e.message);
+    expect(vErrs.some((m) => m.includes('ES2016'))).toBe(true);
+    expect(vErrs.some((m) => m.includes('ES2017'))).toBe(true);
+    expect(vErrs.some((m) => m.includes('ES2018'))).toBe(true);
+
+    const dblOff = src.indexOf('n * 2');
+    const toBlock = codeActions(doc, { start: dblOff, end: dblOff }, [], service);
+    expect(toBlock.some((a) => a.title === 'Convert to block body' && a.edits[0]?.text === '{ return n * 2; }')).toBe(true);
+
+    const objOff = src.indexOf('return { n }');
+    const toConcise = codeActions(doc, { start: objOff, end: objOff }, [], service);
+    expect(toConcise.some((a) => a.title === 'Convert to concise expression body' && a.edits[0]?.text === '({ n })')).toBe(true);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

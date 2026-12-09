@@ -2,11 +2,12 @@
  * `package.json` intelligence: Run CodeLenses above each script in `"scripts"`
  * and installed dependency version hovers from `node_modules/<pkg>/package.json`.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
 
 const PKG_SELECTOR: vscode.DocumentSelector = { pattern: '**/package.json' };
+const TSCONFIG_SELECTOR: vscode.DocumentSelector = { pattern: '**/{tsconfig,jsconfig}*.json' };
 
 export function registerPkgJson(): vscode.Disposable[] {
   return [
@@ -74,6 +75,32 @@ export function registerPkgJson(): vscode.Disposable[] {
           const valOffset = m.index + m[0].lastIndexOf(rel);
           if (seen.has(valOffset)) continue;
           seen.add(valOffset);
+          const range = new vscode.Range(document.positionAt(valOffset), document.positionAt(valOffset + rel.length));
+          links.push(new vscode.DocumentLink(range, vscode.Uri.file(full)));
+        }
+        return links;
+      },
+    }),
+
+    // Clickable `extends` and `references[].path` links in tsconfig.json / jsconfig.json
+    vscode.languages.registerDocumentLinkProvider(TSCONFIG_SELECTOR, {
+      provideDocumentLinks(document) {
+        const baseDir = dirname(document.uri.fsPath);
+        const text = document.getText();
+        const links: vscode.DocumentLink[] = [];
+        const refRe = /"(?:extends|path)"\s*:\s*"([^"]+)"/g;
+        let m: RegExpExecArray | null;
+        while ((m = refRe.exec(text)) !== null) {
+          const rel = m[1];
+          if (!rel.startsWith('.')) continue;
+          let full = join(baseDir, rel);
+          if (existsSync(full) && statSync(full).isDirectory()) {
+            full = join(full, 'tsconfig.json');
+          } else if (!existsSync(full) && !rel.endsWith('.json')) {
+            full = `${full}.json`;
+          }
+          if (!existsSync(full)) continue;
+          const valOffset = m.index + m[0].lastIndexOf(rel);
           const range = new vscode.Range(document.positionAt(valOffset), document.positionAt(valOffset + rel.length));
           links.push(new vscode.DocumentLink(range, vscode.Uri.file(full)));
         }

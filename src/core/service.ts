@@ -1347,9 +1347,18 @@ export class Service {
   inlayHints(doc: Doc, opts: InlayHintOptions): InlayHintInfo[] {
     const hints: InlayHintInfo[] = [];
     walk(doc.program, (node) => {
-      if (opts.parameterNames !== 'none' && node.kind === 'Call' && node.args.length > 0) {
+      if (opts.parameterNames !== 'none' && (node.kind === 'Call' || node.kind === 'New') && node.args.length > 0) {
         let sym: Sym | undefined;
-        if (node.callee.kind === 'Ident') {
+        if (node.kind === 'New') {
+          if (node.callee.kind === 'Ident') {
+            const cls = this.resolveTypeSym(node.callee.name) ?? this.resolveName(doc, node.callee.name)[0];
+            if (cls) sym = this.index.member(cls, 'constructor');
+            if (!sym) {
+              const ctorIface = this.index.findType(`${node.callee.name}Constructor`);
+              if (ctorIface) sym = this.index.member(ctorIface, 'new');
+            }
+          }
+        } else if (node.callee.kind === 'Ident') {
           sym = this.resolveName(doc, node.callee.name)[0];
         } else if (node.callee.kind === 'Member' && !node.callee.computed && node.callee.property.kind === 'Ident') {
           const propName = node.callee.property.name;
