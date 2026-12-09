@@ -2,6 +2,7 @@
 
 /** Represents a sequence of UTF-16 code units. */
 declare interface String {
+  /** Returns the length of the string in UTF-16 code units. */
   readonly length: number;
   /** Returns the character at the specified index. */
   charAt(pos: number): string;
@@ -51,6 +52,7 @@ declare interface String {
   at(index: number): string | undefined;
 }
 
+/** Represents a double-precision 64-bit IEEE 754 floating-point number. */
 declare interface Number {
   /** Returns a string representing a number in fixed-point notation. */
   toFixed(fractionDigits?: number): string;
@@ -62,14 +64,23 @@ declare interface Number {
   toString(radix?: number): string;
 }
 
+/** Static constants and helper functions on the global Number object. */
 declare interface NumberConstructor {
+  /** The largest exact integer representable in JavaScript (2^53 - 1). */
   readonly MAX_SAFE_INTEGER: number;
+  /** The smallest exact integer representable in JavaScript (-(2^53 - 1)). */
   readonly MIN_SAFE_INTEGER: number;
+  /** The largest positive representable finite number. */
   readonly MAX_VALUE: number;
+  /** The smallest positive representable number greater than zero. */
   readonly MIN_VALUE: number;
+  /** The difference between 1 and the smallest value greater than 1 representable as a Number. */
   readonly EPSILON: number;
+  /** Special value representing Not-a-Number. */
   readonly NaN: number;
+  /** Special value representing positive infinity. */
   readonly POSITIVE_INFINITY: number;
+  /** Special value representing negative infinity. */
   readonly NEGATIVE_INFINITY: number;
   /** Returns true if the value passed is an integer. */
   isInteger(number: unknown): boolean;
@@ -79,13 +90,17 @@ declare interface NumberConstructor {
   isNaN(number: unknown): boolean;
   /** Returns true if the value passed is a safe integer. */
   isSafeInteger(number: unknown): boolean;
+  /** Converts a string to an integer using the optional radix. */
   parseInt(string: string, radix?: number): number;
+  /** Converts a string to a floating-point number. */
   parseFloat(string: string): number;
 }
+/** The global Number constructor and numeric helper namespace. */
 declare const Number: NumberConstructor;
 
 /** Represents an ordered list of elements. */
 declare interface Array<T> {
+  /** Gets or sets the number of elements in the array. */
   readonly length: number;
   /** Appends new elements to the end of an array, and returns the new length. */
   push(...items: T[]): number;
@@ -135,6 +150,7 @@ declare interface Array<T> {
   at(index: number): T | undefined;
 }
 
+/** Static factory and predicate methods on the global Array object. */
 declare interface ArrayConstructor {
   /** Determines whether the passed value is an Array. */
   isArray(arg: unknown): arg is unknown[];
@@ -143,8 +159,10 @@ declare interface ArrayConstructor {
   /** Creates a new Array instance with a variable number of arguments. */
   of<T>(...items: T[]): T[];
 }
+/** The global Array constructor. */
 declare const Array: ArrayConstructor;
 
+/** Static object-inspection and manipulation methods on the global Object object. */
 declare interface ObjectConstructor {
   /** Returns the names of the enumerable string properties of an object. */
   keys(o: object): string[];
@@ -161,6 +179,7 @@ declare interface ObjectConstructor {
   /** Determines whether an object has a property with the specified name. */
   hasOwn(o: object, v: PropertyKey): boolean;
 }
+/** The global Object constructor and helper namespace. */
 declare const Object: ObjectConstructor;
 
 /** Represents the completion of an asynchronous operation. */
@@ -173,6 +192,7 @@ declare interface Promise<T> {
   finally(onfinally?: () => void): Promise<T>;
 }
 
+/** Static combinators and factories on the global Promise object. */
 declare interface PromiseConstructor {
   /** Creates a Promise that is resolved with an array of results when all provided Promises resolve. */
   all<T>(values: Iterable<T | Promise<T>>): Promise<T[]>;
@@ -185,37 +205,64 @@ declare interface PromiseConstructor {
   /** Creates a new rejected promise for the provided reason. */
   reject<T = never>(reason?: unknown): Promise<T>;
 }
+/** The global Promise constructor. */
 declare const Promise: PromiseConstructor;
 
+/** Holds key-value pairs and remembers the original insertion order of the keys. */
 declare interface Map<K, V> {
+  /** The number of key-value pairs in the Map. */
   readonly size: number;
+  /** Returns the value associated with the specified key, or undefined. */
   get(key: K): V | undefined;
+  /** Adds or updates an entry with the specified key and value. */
   set(key: K, value: V): Map<K, V>;
+  /** Returns a boolean indicating whether an element with the specified key exists. */
   has(key: K): boolean;
+  /** Removes the specified element from the Map and returns true if it existed. */
   delete(key: K): boolean;
+  /** Removes all elements from the Map. */
   clear(): void;
+  /** Returns an iterable of keys in the Map. */
   keys(): Iterable<K>;
+  /** Returns an iterable of values in the Map. */
   values(): Iterable<V>;
+  /** Returns an iterable of `[key, value]` pairs in the Map. */
   entries(): Iterable<[K, V]>;
+  /** Executes a provided function once per key/value pair in the Map. */
   forEach(callbackfn: (value: V, key: K, map: Map<K, V>) => void): void;
 }
 
+/** Collection of unique values of any type in insertion order. */
 declare interface Set<T> {
+  /** The number of unique values in the Set. */
   readonly size: number;
+  /** Appends a new element with the given value to the Set. */
   add(value: T): Set<T>;
+  /** Returns a boolean indicating whether an element with the specified value exists. */
   has(value: T): boolean;
+  /** Removes the specified value from the Set and returns true if it existed. */
   delete(value: T): boolean;
+  /** Removes all elements from the Set. */
   clear(): void;
+  /** Returns an iterable of values in the Set. */
   values(): Iterable<T>;
+  /** Executes a provided function once for each value in the Set. */
   forEach(callbackfn: (value: T, value2: T, set: Set<T>) => void): void;
 }
 
+/** Represents a regular expression pattern for matching text. */
 declare interface RegExp {
+  /** The text of the regular expression pattern without delimiters or flags. */
   readonly source: string;
+  /** A string containing the flags of this regular expression. */
   readonly flags: string;
+  /** Whether the `g` (global) flag is set. */
   readonly global: boolean;
+  /** Whether the `i` (case-insensitive) flag is set. */
   readonly ignoreCase: boolean;
+  /** Whether the `m` (multiline) flag is set. */
   readonly multiline: boolean;
+  /** The index at which to start the next match for global or sticky regexes. */
   lastIndex: number;
   /** Executes a search on a string using a regular expression pattern. */
   exec(string: string): RegExpExecArray | null;
@@ -223,52 +270,88 @@ declare interface RegExp {
   test(string: string): boolean;
 }
 
+/** Represents a single moment in time in a platform-independent format. */
 declare interface Date {
+  /** Returns the stored time value in milliseconds since the Unix epoch. */
   getTime(): number;
+  /** Returns the four-digit year using local time. */
   getFullYear(): number;
+  /** Returns the zero-based month (0-11) using local time. */
   getMonth(): number;
+  /** Returns the day of the month (1-31) using local time. */
   getDate(): number;
+  /** Returns the hours (0-23) using local time. */
   getHours(): number;
+  /** Returns the minutes (0-59) using local time. */
   getMinutes(): number;
+  /** Returns the seconds (0-59) using local time. */
   getSeconds(): number;
+  /** Returns the date formatted as an ISO 8601 string in UTC. */
   toISOString(): string;
+  /** Returns the date portion as a human-readable string in local time. */
   toDateString(): string;
+  /** Returns a locale-sensitive string representation of the date and time. */
   toLocaleString(): string;
 }
 
+/** Base error object thrown when a runtime error occurs. */
 declare interface Error {
+  /** The error type name (e.g. "TypeError"). */
   name: string;
+  /** A human-readable description of the error. */
   message: string;
+  /** The captured call stack trace, if available. */
   stack?: string;
+  /** The underlying cause of this error, if provided. */
   cause?: unknown;
 }
 
+/** Built-in object with mathematical constants and functions. */
 declare interface Math {
+  /** Euler's number, the base of natural logarithms (~2.718). */
   readonly E: number;
+  /** The natural logarithm of 10 (~2.303). */
   readonly LN10: number;
+  /** The natural logarithm of 2 (~0.693). */
   readonly LN2: number;
+  /** The ratio of the circumference of a circle to its diameter (~3.14159). */
   readonly PI: number;
+  /** The square root of 2 (~1.414). */
   readonly SQRT2: number;
+  /** Returns the absolute value of a number. */
   abs(x: number): number;
+  /** Returns the smallest integer greater than or equal to a number. */
   ceil(x: number): number;
+  /** Returns the greatest integer less than or equal to a number. */
   floor(x: number): number;
+  /** Returns the value of a number rounded to the nearest integer. */
   round(x: number): number;
+  /** Returns the largest of zero or more numbers. */
   max(...values: number[]): number;
+  /** Returns the smallest of zero or more numbers. */
   min(...values: number[]): number;
+  /** Returns base raised to the exponent power. */
   pow(x: number, y: number): number;
+  /** Returns the square root of a number. */
   sqrt(x: number): number;
+  /** Returns a pseudorandom number between 0 (inclusive) and 1 (exclusive). */
   random(): number;
+  /** Returns the integer part of a number by removing any fractional digits. */
   trunc(x: number): number;
+  /** Returns the sign of a number (-1, 0, or 1). */
   sign(x: number): number;
 }
+/** The global Math utility object. */
 declare const Math: Math;
 
+/** Built-in object for parsing and serializing JavaScript Object Notation (JSON). */
 declare interface JSON {
   /** Converts a JavaScript Object Notation (JSON) string into an object. */
   parse(text: string, reviver?: (key: string, value: unknown) => unknown): unknown;
   /** Converts a JavaScript value to a JavaScript Object Notation (JSON) string. */
   stringify(value: unknown, replacer?: unknown, space?: string | number): string;
 }
+/** The global JSON utility object. */
 declare const JSON: JSON;
 
 /** Converts a string to an integer. */
@@ -290,8 +373,11 @@ declare function decodeURIComponent(encodedURIComponent: string): string;
 /** Creates a deep clone of a given value using the structured clone algorithm. */
 declare function structuredClone<T>(value: T): T;
 
+/** The primitive value representing an uninitialized or absent value. */
 declare const undefined: undefined;
+/** The global Not-a-Number value. */
 declare const NaN: number;
+/** The global positive infinity value. */
 declare const Infinity: number;
 
 /** Collection of key/value pairs in which keys are weakly referenced objects. */
@@ -305,6 +391,7 @@ interface WeakMap<K extends object, V> {
   /** Adds a new element with a specified key and value to the WeakMap. */
   set(key: K, value: V): this;
 }
+/** The global WeakMap constructor. */
 declare const WeakMap: { new <K extends object = object, V = unknown>(entries?: readonly (readonly [K, V])[] | null): WeakMap<K, V> };
 
 /** Collection of weakly held object values. */
@@ -316,6 +403,7 @@ interface WeakSet<T extends object> {
   /** Returns a boolean indicating whether an object exists in the WeakSet. */
   has(value: T): boolean;
 }
+/** The global WeakSet constructor. */
 declare const WeakSet: { new <T extends object = object>(values?: readonly T[] | null): WeakSet<T> };
 
 /** Represents a raw binary data buffer of fixed length. */
@@ -325,16 +413,23 @@ interface ArrayBuffer {
   /** Returns a new ArrayBuffer whose contents are a copy of this ArrayBuffer's bytes. */
   slice(begin: number, end?: number): ArrayBuffer;
 }
+/** The global ArrayBuffer constructor. */
 declare const ArrayBuffer: {
+  /** Creates a new ArrayBuffer of the given length in bytes. */
   new (byteLength: number): ArrayBuffer;
+  /** Returns true if arg is a TypedArray or DataView. */
   isView(arg: unknown): boolean;
 };
 
 /** Array of 8-bit unsigned integers. */
 interface Uint8Array {
+  /** The number of elements in the Uint8Array. */
   readonly length: number;
+  /** The length in bytes of the Uint8Array. */
   readonly byteLength: number;
+  /** The offset in bytes of this view from the start of its ArrayBuffer. */
   readonly byteOffset: number;
+  /** The underlying ArrayBuffer referenced by this view. */
   readonly buffer: ArrayBuffer;
   /** Returns a copy of a section of the array. */
   slice(start?: number, end?: number): Uint8Array;
@@ -343,33 +438,51 @@ interface Uint8Array {
   /** Copies values from a source array into this Uint8Array. */
   set(array: ArrayLike<number>, offset?: number): void;
 }
+/** The global Uint8Array constructor. */
 declare const Uint8Array: {
+  /** Creates a new zero-filled Uint8Array of the given length. */
   new (length: number): Uint8Array;
+  /** Creates a new Uint8Array from an array-like object or ArrayBuffer. */
   new (array: ArrayLike<number> | ArrayBuffer): Uint8Array;
+  /** Creates a new Uint8Array from an array-like or iterable object. */
   from(arrayLike: ArrayLike<number>): Uint8Array;
 };
 
 /** Namespace for the ECMAScript Internationalization API. */
 declare namespace Intl {
+  /** Enables language-sensitive date and time formatting. */
   class DateTimeFormat {
+    /** Creates a new DateTimeFormat for the specified locales and options. */
     constructor(locales?: string | string[], options?: Record<string, unknown>);
+    /** Formats a date or timestamp according to the configured locale and options. */
     format(date?: Date | number): string;
   }
+  /** Enables language-sensitive number formatting. */
   class NumberFormat {
+    /** Creates a new NumberFormat for the specified locales and options. */
     constructor(locales?: string | string[], options?: Record<string, unknown>);
+    /** Formats a number according to the configured locale and options. */
     format(value: number): string;
   }
+  /** Enables language-sensitive string comparison. */
   class Collator {
+    /** Creates a new Collator for the specified locales and options. */
     constructor(locales?: string | string[], options?: Record<string, unknown>);
+    /** Compares two strings according to the sort order of this Collator. */
     compare(x: string, y: string): number;
   }
 }
 
 /** Built-in object that provides methods for interceptable JavaScript operations. */
 declare namespace Reflect {
+  /** Gets the value of a property on an object, like `target[propertyKey]`. */
   function get(target: object, propertyKey: string | symbol, receiver?: unknown): unknown;
+  /** Sets the value of a property on an object and returns true if successful. */
   function set(target: object, propertyKey: string | symbol, value: unknown, receiver?: unknown): boolean;
+  /** Returns a boolean indicating whether a property exists on an object. */
   function has(target: object, propertyKey: string | symbol): boolean;
+  /** Deletes a property from an object and returns true if successful. */
   function deleteProperty(target: object, propertyKey: string | symbol): boolean;
+  /** Returns an array of the target object's own property keys. */
   function ownKeys(target: object): (string | symbol)[];
 }

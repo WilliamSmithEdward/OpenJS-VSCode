@@ -1,10 +1,16 @@
 // Bundled Node.js global & core module declarations for OpenJS.
 
+/** Provides information about, and control over, the current Node.js process. */
 declare interface Process {
+  /** The command-line arguments passed when the Node.js process was launched. */
   readonly argv: string[];
+  /** An object containing the user environment variables. */
   readonly env: Record<string, string | undefined>;
+  /** The numeric process identifier (PID) of the current process. */
   readonly pid: number;
+  /** The operating system platform on which the Node.js binary was compiled. */
   readonly platform: string;
+  /** The Node.js version string (e.g. "v22.12.0"). */
   readonly version: string;
   /** Returns the current working directory of the Node.js process. */
   cwd(): string;
@@ -13,18 +19,27 @@ declare interface Process {
   /** Adds callback to the next tick queue. */
   nextTick(callback: (...args: unknown[]) => void, ...args: unknown[]): void;
 }
+/** The global Node.js Process object. */
 declare const process: Process;
 
+/** Represents a fixed-length sequence of bytes in Node.js. */
 declare interface Buffer extends Uint8Array {
+  /** Decodes the Buffer to a string according to the specified character encoding. */
   toString(encoding?: string, start?: number, end?: number): string;
 }
 
+/** Static factory methods for creating and inspecting Node.js Buffers. */
 declare interface BufferConstructor {
+  /** Allocates a new Buffer containing the given string, array, or Uint8Array. */
   from(value: string | Uint8Array | number[], encoding?: string): Buffer;
+  /** Allocates a new zero-filled (or fill-initialized) Buffer of the specified byte size. */
   alloc(size: number, fill?: string | number): Buffer;
+  /** Returns a new Buffer which is the result of concatenating all Buffers in the list. */
   concat(list: Uint8Array[], totalLength?: number): Buffer;
+  /** Returns true if obj is a Buffer, false otherwise. */
   isBuffer(obj: unknown): obj is Buffer;
 }
+/** The global Node.js Buffer constructor. */
 declare const Buffer: BufferConstructor;
 
 declare module 'node:fs' {
@@ -45,7 +60,7 @@ declare module 'node:fs' {
 declare module 'node:fs/promises' {
   /** Asynchronously reads the entire contents of a file. */
   export function readFile(path: string, encoding?: string): Promise<string>;
-  /** Asynchronously writes data to a file. */
+  /** Asynchronously writes data to a file, replacing the file if it already exists. */
   export function writeFile(path: string, data: string | Uint8Array): Promise<void>;
   /** Asynchronously reads the contents of a directory. */
   export function readdir(path: string): Promise<string[]>;
@@ -68,6 +83,7 @@ declare module 'node:path' {
   export function extname(path: string): string;
   /** Solves the relative path from `from` to `to`. */
   export function relative(from: string, to: string): string;
+  /** The platform-specific path segment separator (`\\` on Windows, `/` on POSIX). */
   export const sep: string;
 }
 
@@ -94,26 +110,41 @@ declare module 'node:child_process' {
 declare module 'node:events' {
   /** Base class for objects that emit named events in Node.js. */
   export class EventEmitter {
+    /** Adds the listener function to the end of the listeners array for the named event. */
     on(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+    /** Adds a one-time listener function for the named event. */
     once(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+    /** Removes the specified listener from the listener array for the named event. */
     off(eventName: string | symbol, listener: (...args: unknown[]) => void): this;
+    /** Synchronously calls each listener registered for the named event. */
     emit(eventName: string | symbol, ...args: unknown[]): boolean;
+    /** Removes all listeners, or those of the specified event name. */
     removeAllListeners(event?: string | symbol): this;
   }
 }
 
 declare module 'node:stream' {
+  /** Abstraction for a source from which data is consumed. */
   export class Readable {
+    /** Attaches a Writable stream to this Readable stream, pushing all data to it. */
     pipe<T>(destination: T): T;
+    /** Registers a listener for stream events such as `data`, `end`, and `error`. */
     on(event: string, listener: (...args: unknown[]) => void): this;
+    /** Destroys the stream and optionally emits an error event. */
     destroy(error?: Error): this;
   }
+  /** Abstraction for a destination to which data is written. */
   export class Writable {
+    /** Writes a chunk of data to the stream and returns false if backpressure is needed. */
     write(chunk: string | Buffer | Uint8Array): boolean;
+    /** Signals that no more data will be written to the Writable stream. */
     end(chunk?: string | Buffer | Uint8Array): this;
   }
+  /** A Duplex stream whose output is computed from its input. */
   export class Transform extends Readable {
+    /** Writes a chunk of data into the transform stream. */
     write(chunk: string | Buffer | Uint8Array): boolean;
+    /** Signals that no more input data will be written to the transform stream. */
     end(chunk?: string | Buffer | Uint8Array): this;
   }
 }
@@ -136,6 +167,7 @@ declare module 'node:os' {
   export function tmpdir(): string;
   /** Returns an array of objects containing information about each logical CPU core. */
   export function cpus(): { model: string; speed: number }[];
+  /** The operating system-specific end-of-line marker (`\r\n` on Windows, `\n` on POSIX). */
   export const EOL: string;
 }
 
@@ -166,8 +198,12 @@ declare module 'node:test' {
 }
 
 declare module 'node:assert' {
+  /** Tests strict equality (`Object.is`) between actual and expected values. */
   export function strictEqual<T>(actual: unknown, expected: T, message?: string | Error): void;
+  /** Tests deep strict equality between actual and expected values. */
   export function deepStrictEqual<T>(actual: unknown, expected: T, message?: string | Error): void;
+  /** Tests if a value is truthy. */
   export function ok(value: unknown, message?: string | Error): void;
+  /** Expects the function fn to throw an error matching the optional predicate. */
   export function throws(fn: () => unknown, error?: unknown, message?: string): void;
 }

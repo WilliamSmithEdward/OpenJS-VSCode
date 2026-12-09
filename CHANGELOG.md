@@ -4,6 +4,7 @@
 
 - **CodeLens & Stimulus References**: Emit `references` CodeLenses above class and interface methods and properties, refresh CodeLenses automatically on index/config changes, distinguish `implements` vs `overrides` lenses, resolve anonymous default exports via module imports, and index Stimulus (`data-controller` / `data-action`) template references across HTML, Blade, ERB, Twig, Handlebars, Nunjucks, Vue, and Svelte templates.
 - **Sidebar & UI Parity**: Collapse Launchpad groups by default with persistent group IDs, add `npm` Launchpad group (`Install`, `Update`, `Run Script...`), add untrusted-workspace status/action indicators, add JS/TS Target and Index Language Status items, add Explorer context menu actions (`Run`, `Debug`, `Profile`, `Open V8 CPU Profile...`), and add `Reload Profile` and Collapse All to the Profile view.
+- **Built-in Stub Descriptions**: Added concise one-line JSDoc descriptions for every built-in class, interface, method, property, constant, and function across `stubs/es.d.ts`, `stubs/dom.d.ts`, and `stubs/node.d.ts` so Quick Info hovers always describe built-in symbols.
 - **Reliability**: Raised Vitest timeout for the daily 200,000-run `fast-check` fuzzing suite.
 
 ## 1.0.0
