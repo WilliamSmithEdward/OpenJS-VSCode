@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Index } from './index';
 import { openDoc, Service } from './service';
@@ -74,5 +76,17 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const refs = scanStimulusTemplate(html);
     expect(refs.filter((r) => r.kind === 'controller').map((r) => r.controller)).toEqual(['hello', 'admin--user-profile']);
     expect(refs.filter((r) => r.kind === 'action').map((r) => `${r.controller}#${r.method}`)).toEqual(['hello#greet', 'admin--user-profile#save']);
+  });
+
+  it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
+    const stubsDir = join(__dirname, '..', '..', 'stubs');
+    for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {
+      const src = readFileSync(join(stubsDir, file), 'utf8');
+      const doc = openDoc(`file:///stubs/${file}`, src, file, '');
+      expect(doc.errors).toEqual([]);
+      expect(doc.info.symbols.length).toBeGreaterThan(5);
+      const described = doc.info.symbols.filter((s) => Boolean(s.summary)).length;
+      expect(described).toBeGreaterThan(5);
+    }
   });
 });

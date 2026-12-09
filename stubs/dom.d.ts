@@ -140,27 +140,235 @@ declare interface HTMLElement {
   id: string;
   /** The value of the `class` attribute of the element. */
   className: string;
+  /** Live DOMTokenList of the element's CSS classes. */
+  readonly classList: DOMTokenList;
+  /** Read/write map of custom `data-*` attributes on the element. */
+  readonly dataset: DOMStringMap;
   /** The HTML markup contained within the element. */
   innerHTML: string;
   /** The text content of the element and its descendants. */
   textContent: string | null;
+  /** The rendered text content of the element. */
+  innerText: string;
+  /** Whether the element is hidden from rendering. */
+  hidden: boolean;
+  /** The parent element of this element, or null. */
+  readonly parentElement: HTMLElement | null;
+  /** The child elements of this element. */
+  readonly children: HTMLElement[];
   /** Registers an event handler of a specific event type on the element. */
-  addEventListener(type: string, listener: (event: Event) => void): void;
+  addEventListener(type: string, listener: (event: Event) => void, options?: boolean | { capture?: boolean; once?: boolean; passive?: boolean; signal?: AbortSignal }): void;
   /** Removes a previously registered event listener from the element. */
   removeEventListener(type: string, listener: (event: Event) => void): void;
+  /** Dispatches an Event at this element, invoking affected event listeners. */
+  dispatchEvent(event: Event): boolean;
   /** Returns the first descendant element matching the given CSS selector, or null. */
   querySelector(selectors: string): HTMLElement | null;
   /** Returns all descendant elements matching the given CSS selector. */
   querySelectorAll(selectors: string): HTMLElement[];
+  /** Returns the closest ancestor element (or itself) matching the given CSS selector. */
+  closest(selectors: string): HTMLElement | null;
+  /** Returns true if the element would be selected by the specified CSS selector. */
+  matches(selectors: string): boolean;
   /** Sets the value of an attribute on the element. */
   setAttribute(qualifiedName: string, value: string): void;
   /** Returns the value of a specified attribute on the element, or null. */
   getAttribute(qualifiedName: string): string | null;
+  /** Removes the named attribute from the element. */
+  removeAttribute(qualifiedName: string): void;
+  /** Returns true if the element has the specified attribute. */
+  hasAttribute(qualifiedName: string): boolean;
+  /** Removes the element from its parent in the DOM tree. */
+  remove(): void;
   /** Sets keyboard focus on the element, if it can be focused. */
   focus(): void;
+  /** Removes keyboard focus from the element. */
+  blur(): void;
   /** Simulates a mouse click on the element. */
   click(): void;
 }
+
+/** Represents a space-separated list of tokens such as an element's `classList`. */
+declare interface DOMTokenList {
+  /** The number of tokens in the list. */
+  readonly length: number;
+  /** Adds one or more tokens to the list. */
+  add(...tokens: string[]): void;
+  /** Removes one or more tokens from the list. */
+  remove(...tokens: string[]): void;
+  /** Toggles a token in the list and returns whether it is now present. */
+  toggle(token: string, force?: boolean): boolean;
+  /** Returns true if the list contains the given token. */
+  contains(token: string): boolean;
+  /** Replaces an existing token with a new token and returns true if replaced. */
+  replace(token: string, newToken: string): boolean;
+}
+
+/** Map of custom `data-*` attributes accessible via `element.dataset`. */
+declare interface DOMStringMap {
+  [name: string]: string | undefined;
+}
+
+/** Represents an event dispatched in the DOM. */
+declare class Event {
+  /** The name identifying the type of event (e.g. "click"). */
+  readonly type: string;
+  /** Reference to the object onto which the event was originally dispatched. */
+  readonly target: HTMLElement | null;
+  /** Reference to the currently registered target for the event. */
+  readonly currentTarget: HTMLElement | null;
+  /** Whether `preventDefault()` has been called on this event. */
+  readonly defaultPrevented: boolean;
+  /** Creates a new Event of the specified type. */
+  constructor(type: string, eventInitDict?: { bubbles?: boolean; cancelable?: boolean; composed?: boolean });
+  /** Cancels the event if it is cancelable, stopping the browser's default action. */
+  preventDefault(): void;
+  /** Prevents further propagation of the current event in the capturing and bubbling phases. */
+  stopPropagation(): void;
+  /** Prevents other listeners of the same event from being called. */
+  stopImmediatePropagation(): void;
+}
+
+/** Represents an event initialized by an application with custom payload data. */
+declare class CustomEvent<T = unknown> extends Event {
+  /** The custom data passed when initializing the event. */
+  readonly detail: T;
+  /** Creates a new CustomEvent with an optional `detail` payload. */
+  constructor(type: string, eventInitDict?: { detail?: T; bubbles?: boolean; cancelable?: boolean; composed?: boolean });
+}
+
+/** Represents a keyboard interaction event. */
+declare interface KeyboardEvent extends Event {
+  /** The value of the key pressed by the user (e.g. "Enter", "Escape"). */
+  readonly key: string;
+  /** The physical key code on the keyboard (e.g. "KeyA", "Space"). */
+  readonly code: string;
+  /** Whether the Control key was active when the event was generated. */
+  readonly ctrlKey: boolean;
+  /** Whether the Shift key was active when the event was generated. */
+  readonly shiftKey: boolean;
+  /** Whether the Alt key was active when the event was generated. */
+  readonly altKey: boolean;
+  /** Whether the Meta (Command/Windows) key was active when the event was generated. */
+  readonly metaKey: boolean;
+}
+
+/** Represents a pointing-device interaction event such as a click or move. */
+declare interface MouseEvent extends Event {
+  /** Horizontal coordinate within the application's viewport. */
+  readonly clientX: number;
+  /** Vertical coordinate within the application's viewport. */
+  readonly clientY: number;
+  /** The mouse button number that was pressed (0 = primary, 2 = secondary). */
+  readonly button: number;
+}
+
+/** Represents an HTML `<input>` element. */
+declare interface HTMLInputElement extends HTMLElement {
+  /** Current value of the form control. */
+  value: string;
+  /** Whether a checkbox or radio button is checked. */
+  checked: boolean;
+  /** Whether the control is disabled. */
+  disabled: boolean;
+  /** The input type (e.g. "text", "checkbox", "email"). */
+  type: string;
+  /** Selects all text in the input element. */
+  select(): void;
+}
+
+/** Represents an HTML `<form>` element. */
+declare interface HTMLFormElement extends HTMLElement {
+  /** Submits the form programmatically. */
+  submit(): void;
+  /** Requests form submission with constraint validation and `submit` event. */
+  requestSubmit(): void;
+  /** Restores all form controls to their default values. */
+  reset(): void;
+  /** Returns true if all controls in the form satisfy their validation constraints. */
+  checkValidity(): boolean;
+}
+
+/** Represents key/value pairs of form fields and their values for submission via `fetch()`. */
+declare class FormData {
+  /** Creates a new FormData object, optionally populated from an HTMLFormElement. */
+  constructor(form?: HTMLFormElement);
+  /** Appends a new value onto an existing key, or adds the key if it does not exist. */
+  append(name: string, value: string | Blob, fileName?: string): void;
+  /** Deletes a key and its values from the FormData object. */
+  delete(name: string): void;
+  /** Returns the first value associated with a given key, or null. */
+  get(name: string): string | Blob | null;
+  /** Returns all values associated with a given key. */
+  getAll(name: string): (string | Blob)[];
+  /** Returns true if the FormData object contains a certain key. */
+  has(name: string): boolean;
+  /** Sets a new value for an existing key, or adds the key if it does not exist. */
+  set(name: string, value: string | Blob, fileName?: string): void;
+}
+
+/** Represents immutable raw binary or text data. */
+declare class Blob {
+  /** Size of the data contained in the Blob, in bytes. */
+  readonly size: number;
+  /** MIME type of the data contained in the Blob. */
+  readonly type: string;
+  /** Creates a new Blob from an array of parts. */
+  constructor(blobParts?: (string | Uint8Array | ArrayBuffer | Blob)[], options?: { type?: string });
+  /** Returns a Promise that resolves with the contents of the Blob as UTF-8 text. */
+  text(): Promise<string>;
+  /** Returns a Promise that resolves with the contents of the Blob as an ArrayBuffer. */
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/** Encodes strings into UTF-8 byte sequences (`Uint8Array`). */
+declare class TextEncoder {
+  /** Encodes a string into a UTF-8 `Uint8Array`. */
+  encode(input?: string): Uint8Array;
+}
+
+/** Decodes byte sequences (`Uint8Array` / `ArrayBuffer`) into strings. */
+declare class TextDecoder {
+  /** Creates a new TextDecoder for the given encoding (default `"utf-8"`). */
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
+  /** Decodes the given binary buffer into a string. */
+  decode(input?: Uint8Array | ArrayBuffer): string;
+}
+
+/** Provides a full-duplex WebSocket connection to a server. */
+declare class WebSocket {
+  /** The current connection state (0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED). */
+  readonly readyState: number;
+  /** Opens a new WebSocket connection to the specified URL. */
+  constructor(url: string | URL, protocols?: string | string[]);
+  /** Enqueues data to be transmitted to the server over the WebSocket connection. */
+  send(data: string | ArrayBuffer | Blob | Uint8Array): void;
+  /** Closes the WebSocket connection. */
+  close(code?: number, reason?: string): void;
+  /** Registers an event listener for `open`, `message`, `error`, or `close`. */
+  addEventListener(type: string, listener: (event: Event) => void): void;
+}
+
+/** High-resolution timing and performance measurement interface. */
+declare interface Performance {
+  /** Returns a high-resolution timestamp in milliseconds. */
+  now(): number;
+  /** Creates a named timestamp in the browser's performance entry buffer. */
+  mark(markName: string): void;
+  /** Creates a named duration measurement between two performance marks. */
+  measure(measureName: string, startMark?: string, endMark?: string): void;
+}
+/** The global Performance measurement object. */
+declare const performance: Performance;
+
+/** Schedules a callback to be invoked before the next browser repaint. */
+declare function requestAnimationFrame(callback: (time: number) => void): number;
+/** Cancels an animation frame request previously scheduled with `requestAnimationFrame()`. */
+declare function cancelAnimationFrame(handle: number): void;
+/** Decodes a Base64-encoded ASCII string. */
+declare function atob(data: string): string;
+/** Encodes a binary string into Base64-encoded ASCII text. */
+declare function btoa(data: string): string;
 
 /** Represents the web page loaded in the browser and serves as the entry point to the DOM tree. */
 declare interface Document {
