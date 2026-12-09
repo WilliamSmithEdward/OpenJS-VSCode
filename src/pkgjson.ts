@@ -49,10 +49,32 @@ export function registerPkgJson(): vscode.Disposable[] {
           const md = new vscode.MarkdownString();
           md.appendMarkdown(`**${pkgName}** \`${data.version ?? 'unknown'}\``);
           if (data.description) md.appendMarkdown(`\n\n${data.description}`);
+          md.appendMarkdown(`\n\n[npm](https://www.npmjs.com/package/${encodeURIComponent(pkgName)})`);
           return new vscode.Hover(md, range);
         } catch {
           return undefined;
         }
+      },
+    }),
+
+    vscode.languages.registerDocumentLinkProvider(PKG_SELECTOR, {
+      provideDocumentLinks(document) {
+        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+        if (!folder) return [];
+        const text = document.getText();
+        const links: vscode.DocumentLink[] = [];
+        const pathRe = /"(main|module|types|typings|icon|browser|svelte|source)"\s*:\s*"([^"]+)"/g;
+        let m: RegExpExecArray | null;
+        while ((m = pathRe.exec(text)) !== null) {
+          const rel = m[2];
+          if (/^https?:\/\//i.test(rel)) continue;
+          const full = join(folder.uri.fsPath, rel);
+          if (!existsSync(full)) continue;
+          const valOffset = m.index + m[0].lastIndexOf(rel);
+          const range = new vscode.Range(document.positionAt(valOffset), document.positionAt(valOffset + rel.length));
+          links.push(new vscode.DocumentLink(range, vscode.Uri.file(full)));
+        }
+        return links;
       },
     }),
 
