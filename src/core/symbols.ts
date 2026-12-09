@@ -146,12 +146,16 @@ function inferLiteralType(expr: Expr | undefined): string | undefined {
         if (elem) return `${elem}[]`;
       }
       return 'unknown[]';
+    case 'Unary':
+      if (expr.op === '-' || expr.op === '+' || expr.op === '~') return 'number';
+      if (expr.op === '!') return 'boolean';
+      if (expr.op === 'typeof') return 'string';
+      return undefined;
     case 'New':
       return exprName(expr.callee);
     case 'AsExpr':
-      return expr.type.text;
     case 'SatisfiesExpr':
-      return expr.type.text;
+      return expr.type.text === 'const' ? inferLiteralType(expr.expr) : expr.type.text;
     case 'ArrowFunction':
     case 'FunctionExpr': {
       const ps = paramInfoOf(expr.params).map((p) => `${p.rest ? '...' : ''}${p.name}${p.optional ? '?' : ''}${p.type ? `: ${p.type}` : ''}`).join(', ');
@@ -549,6 +553,37 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
           ? d.init.returnType?.text ?? notes?.returnType
           : undefined;
         const fqn = qual(prefix, id.name);
+        // Extract object-literal properties on constants/variables (e.g. `const CONFIG = { PORT: 3000 } as const`)
+        // so `CONFIG.PORT` and `{ PORT: 3000 }` get hover, completion, and Go to Definition across files.
+        let objMembers: Sym[] | undefined;
+        let unwrappedInit = d.init;
+        while (unwrappedInit && (unwrappedInit.kind === 'AsExpr' || unwrappedInit.kind === 'SatisfiesExpr')) {
+          unwrappedInit = unwrappedInit.expr;
+        }
+        if (d.id.kind === 'Ident' && unwrappedInit?.kind === 'Object' && unwrappedInit.props.length > 0 && unwrappedInit.props.length <= 200) {
+          objMembers = [];
+          for (const prop of unwrappedInit.props) {
+            if (prop.kind !== 'Prop' || !prop.key || prop.computed) continue;
+            const pName = exprName(prop.key);
+            if (!pName) continue;
+            const isPropFn = prop.propKind === 'method' || prop.value?.kind === 'ArrowFunction' || prop.value?.kind === 'FunctionExpr';
+            objMembers.push({
+              kind: isPropFn ? 'method' : 'property',
+              name: pName,
+              fqn: `${fqn}.${pName}`,
+              uri,
+              start: prop.start,
+              end: prop.end,
+              nameStart: prop.key.start,
+              nameEnd: prop.key.end,
+              type: prop.returnType?.text ?? inferLiteralType(prop.value),
+              params: prop.params ? paramInfoOf(prop.params) : undefined,
+              modifiers: decl.declKind === 'const' ? ['readonly'] : undefined,
+              container: fqn,
+            });
+          }
+          if (objMembers.length === 0) objMembers = undefined;
+        }
         symbols.push({
           kind,
           name: id.name,
@@ -560,6 +595,7 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
           nameEnd: id.end,
           type: isFn ? fnRet : (d.type?.text ?? notes?.type ?? inferLiteralType(d.init)),
           params: fnParams,
+          members: objMembers,
           async: isFn && (d.init?.kind === 'ArrowFunction' || d.init?.kind === 'FunctionExpr') ? d.init.async : undefined,
           modifiers: decl.declKind === 'const' ? ['readonly'] : undefined,
           exported: exported || undefined,
@@ -644,6 +680,7 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
       case 'NamespaceDecl': {
         const nsName = stmt.name.kind === 'Ident' ? stmt.name.name : unquote(stmt.name.raw);
         const fqn = qual(prefix, nsName);
+        const nsNotes = parseJsDoc(doc ?? stmt.doc);
         if (nsName && nsName !== 'global') {
           symbols.push({
             kind: 'namespace',
@@ -655,6 +692,9 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
             nameStart: stmt.name.start,
             nameEnd: stmt.name.end,
             exported: exported || undefined,
+            deprecated: nsNotes?.deprecated ? true : undefined,
+            summary: nsNotes?.summary,
+            notes: nsNotes,
           });
         }
         const nextPrefix = nsName === 'global' ? '' : fqn;

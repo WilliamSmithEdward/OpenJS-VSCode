@@ -474,6 +474,31 @@ declare const undefined: undefined;
 declare const NaN: number;
 /** The global positive infinity value. */
 declare const Infinity: number;
+/** The standard global `this` object across environments (browser, Node.js, workers). */
+declare const globalThis: Record<string, unknown>;
+
+/** Static well-known symbol constants and registry methods on the global Symbol object. */
+declare interface SymbolConstructor {
+  /** A method that returns the default iterator for an object. */
+  readonly iterator: symbol;
+  /** A method that returns the default async iterator for an object. */
+  readonly asyncIterator: symbol;
+  /** A string value used for the default description of an object in `Object.prototype.toString()`. */
+  readonly toStringTag: symbol;
+  /** A method that converts an object to a corresponding primitive value. */
+  readonly toPrimitive: symbol;
+  /** Searches for existing symbols in the global symbol registry with the given key, or creates one. */
+  for(key: string): symbol;
+  /** Retrieves a shared symbol key from the global symbol registry for the given symbol. */
+  keyFor(sym: symbol): string | undefined;
+}
+/** The global Symbol function and well-known symbol constants. */
+declare const Symbol: SymbolConstructor;
+
+/** Converts a value to a Boolean primitive. */
+declare function Boolean(value?: unknown): boolean;
+/** Converts a number, string, or boolean into an arbitrary-precision BigInt value. */
+declare function BigInt(value: number | string | bigint | boolean): bigint;
 
 /** Collection of key/value pairs in which keys are weakly referenced objects. */
 interface WeakMap<K extends object, V> {
