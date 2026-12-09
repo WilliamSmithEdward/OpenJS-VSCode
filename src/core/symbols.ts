@@ -222,7 +222,7 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
   const addClass = (decl: ClassDecl, prefix: string, exported: boolean, isDefault: boolean, doc?: string): void => {
     const name = decl.name?.name ?? (isDefault ? 'default' : '');
     if (!name) return;
-    const fqn = qual(prefix, name);
+    const fqn = !decl.name && isDefault ? `${moduleKey || uri}:default` : qual(prefix, name);
     const notes = parseJsDoc(doc ?? decl.doc);
     const bases: string[] = [];
     if (decl.superClass) {
@@ -301,7 +301,79 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
           notes: fNotes,
           container: fqn,
         });
+
+        // Synthesize Stimulus controller target & value properties (`static targets = [...]`, `static values = {...}`)
+        if (m.modifiers.includes('static') && bases.includes('Controller')) {
+          const cap = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+          const addSynthetic = (propName: string, propType: string, summary: string): void => {
+            members.push({
+              kind: 'property',
+              name: propName,
+              fqn: `${fqn}.${propName}`,
+              uri,
+              start: m.start,
+              end: m.end,
+              nameStart: m.start,
+              nameEnd: m.start,
+              type: propType,
+              modifiers: ['readonly'],
+              summary,
+              container: fqn,
+            });
+          };
+          if (fName === 'targets' && m.init?.kind === 'Array') {
+            for (const item of m.init.items) {
+              if (item?.kind === 'Literal' && item.type === 'string') {
+                const t = unquote(item.raw);
+                if (!t) continue;
+                addSynthetic(`${t}Target`, 'HTMLElement', `The first Stimulus "${t}" target element.`);
+                addSynthetic(`${t}Targets`, 'HTMLElement[]', `All Stimulus "${t}" target elements.`);
+                addSynthetic(`has${cap(t)}Target`, 'boolean', `Whether a Stimulus "${t}" target element exists.`);
+              }
+            }
+          } else if (fName === 'values' && m.init?.kind === 'Object') {
+            const typeMap: Record<string, string> = {
+              String: 'string',
+              Number: 'number',
+              Boolean: 'boolean',
+              Array: 'unknown[]',
+              Object: 'Record<string, unknown>',
+            };
+            for (const prop of m.init.props) {
+              if (prop.kind !== 'Prop' || !prop.key) continue;
+              const vName = exprName(prop.key);
+              if (!vName) continue;
+              let valType = 'unknown';
+              if (prop.value?.kind === 'Ident' && typeMap[prop.value.name]) {
+                valType = typeMap[prop.value.name];
+              } else if (prop.value?.kind === 'Object') {
+                const tp = prop.value.props.find((p) => p.kind === 'Prop' && p.key && exprName(p.key) === 'type');
+                if (tp?.kind === 'Prop' && tp.value?.kind === 'Ident' && typeMap[tp.value.name]) {
+                  valType = typeMap[tp.value.name];
+                }
+              }
+              addSynthetic(`${vName}Value`, valType, `Stimulus "${vName}" value property.`);
+              addSynthetic(`has${cap(vName)}Value`, 'boolean', `Whether the Stimulus "${vName}" value attribute is present.`);
+            }
+          }
+        }
       }
+    }
+    if (bases.includes('Controller') && !members.some((m) => m.name === 'element')) {
+      members.push({
+        kind: 'property',
+        name: 'element',
+        fqn: `${fqn}.element`,
+        uri,
+        start: decl.start,
+        end: decl.end,
+        nameStart: decl.start,
+        nameEnd: decl.start,
+        type: 'HTMLElement',
+        modifiers: ['readonly'],
+        summary: 'The DOM element to which this Stimulus controller is attached.',
+        container: fqn,
+      });
     }
     symbols.push({
       kind: 'class',

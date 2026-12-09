@@ -417,8 +417,10 @@ export class Service {
       case 'This': {
         for (let i = path.length - 1; i >= 0; i--) {
           const n = path[i];
-          if ((n.kind === 'ClassDecl' || n.kind === 'ClassExpr') && n.name?.name) {
-            return n.name.name;
+          if (n.kind === 'ClassDecl' || n.kind === 'ClassExpr') {
+            if (n.name?.name) return n.name.name;
+            const anon = doc.info.symbols.find((s) => s.kind === 'class' && s.start === n.start);
+            if (anon) return anon.fqn;
           }
         }
         return undefined;
