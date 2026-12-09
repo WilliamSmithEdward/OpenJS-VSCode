@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { formatRemoteValue, parseInspectorUrl } from './cdp';
+import { formatMicros, parseCpuProfile } from './profile';
+import { openDoc } from './service';
+import { companionPaths, discoverTests, isTestFilePath } from './testrunner';
+import { parseEslintJson, parseOxlintJson, parseTscOutput } from './tools';
+
+describe('Phase 3: CDP, profiler, testrunner, and external tools', () => {
+  it('parses V8 inspector URLs and formats remote values', () => {
+    expect(parseInspectorUrl('Debugger listening on ws://127.0.0.1:9229/abc-123\n')).toBe('ws://127.0.0.1:9229/abc-123');
+    expect(formatRemoteValue({ type: 'string', value: 'hello' })).toBe('"hello"');
+    expect(formatRemoteValue({ type: 'number', value: 42 })).toBe('42');
+    expect(formatRemoteValue(undefined)).toBe('undefined');
+  });
+
+  it('parses V8 .cpuprofile JSON and formats durations', () => {
+    const sample = JSON.stringify({
+      startTime: 0,
+      endTime: 10000,
+      nodes: [
+        { id: 1, callFrame: { functionName: '(root)', scriptId: '0', url: '', lineNumber: -1, columnNumber: -1 }, children: [2] },
+        { id: 2, callFrame: { functionName: 'hotFn', scriptId: '1', url: 'file:///app/index.js', lineNumber: 9, columnNumber: 0 }, children: [3] },
+        { id: 3, callFrame: { functionName: 'leafFn', scriptId: '1', url: 'file:///app/index.js', lineNumber: 19, columnNumber: 0 } },
+      ],
+      samples: [2, 3, 3],
+      timeDeltas: [2000, 3000, 5000],
+    });
+    const parsed = parseCpuProfile(sample);
+    expect(parsed).toBeDefined();
+    expect(parsed!.entries[0].name).toBe('leafFn');
+    expect(parsed!.entries[0].selfUs).toBe(8000);
+    expect(parsed!.entries[1].name).toBe('hotFn');
+    expect(parsed!.entries[1].inclusiveUs).toBe(10000);
+    expect(formatMicros(8000)).toBe('8.0 ms');
+  });
+
+  it('discovers nested describe/it/test suites and pairs test files', () => {
+    const doc = openDoc(
+      'file:///src/math.test.ts',
+      `describe('math', () => {\n  it('adds', () => {});\n  test('subtracts', () => {});\n});\n`,
+      'src/math.test.ts',
+      'src/math.test',
+    );
+    const found = discoverTests(doc.program);
+    expect(found.length).toBe(3);
+    expect(found[1].parentId).toBe('math');
+    expect(isTestFilePath('src/math.test.ts')).toBe(true);
+    expect(companionPaths('src/math.ts')).toEqual(['src/math.test.ts', 'src/math.spec.ts']);
+    expect(companionPaths('src/math.test.ts')).toEqual(['src/math.ts']);
+  });
+
+  it('parses ESLint, Oxlint, and tsc output cleanly', () => {
+    const eslint = parseEslintJson(JSON.stringify([{ filePath: '/app/a.ts', messages: [{ line: 3, column: 5, message: 'No var', ruleId: 'no-var', severity: 2 }] }]));
+    expect(eslint[0]).toMatchObject({ file: '/app/a.ts', line: 2, column: 4, code: 'no-var', severity: 'error' });
+
+    const oxlint = parseOxlintJson(JSON.stringify({ diagnostics: [{ filename: 'a.ts', message: 'Unused', code: 'no-unused-vars', severity: 'warning', labels: [{ span: { line: 2, column: 1 } }] }] }));
+    expect(oxlint[0]).toMatchObject({ file: 'a.ts', line: 1, column: 0, code: 'no-unused-vars', severity: 'warning' });
+
+    const tsc = parseTscOutput(`src/a.ts(10,3): error TS2322: Type 'string' is not assignable to type 'number'.\n`);
+    expect(tsc[0]).toMatchObject({ file: 'src/a.ts', line: 9, column: 2, code: 'TS2322', severity: 'error' });
+  });
+});

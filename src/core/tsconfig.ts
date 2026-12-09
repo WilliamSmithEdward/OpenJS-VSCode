@@ -1,0 +1,161 @@
+/**
+ * JSONC parser and `tsconfig.json` / `jsconfig.json` configuration reader.
+ *
+ * Strips comments and trailing commas safely (never corrupting strings) and
+ * resolves TypeScript `baseUrl` / `paths` aliases and relative specifiers.
+ */
+
+export interface TsConfig {
+  target?: string;
+  baseUrl?: string;
+  paths?: Record<string, string[]>;
+  strict?: boolean;
+  jsx?: string;
+}
+
+/** Strips `//`, `/* ... *\/` comments and trailing commas from JSONC text. */
+export function stripJsonComments(src: string): string {
+  let out = '';
+  let i = 0;
+  const len = src.length;
+  while (i < len) {
+    const ch = src.charCodeAt(i);
+    if (ch === 34) { // "string"
+      const start = i;
+      i++;
+      while (i < len) {
+        const c = src.charCodeAt(i);
+        if (c === 92) {
+          i += 2;
+          continue;
+        }
+        if (c === 34) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += src.slice(start, i);
+      continue;
+    }
+    if (ch === 47 && i + 1 < len) {
+      const next = src.charCodeAt(i + 1);
+      if (next === 47) {
+        i += 2;
+        while (i < len && src.charCodeAt(i) !== 10 && src.charCodeAt(i) !== 13) i++;
+        continue;
+      }
+      if (next === 42) {
+        i += 2;
+        while (i < len && !(src.charCodeAt(i) === 42 && i + 1 < len && src.charCodeAt(i + 1) === 47)) i++;
+        i += 2;
+        continue;
+      }
+    }
+    out += src[i++];
+  }
+  // Remove trailing commas before `}` or `]`
+  return out.replace(/,(\s*[}\]])/g, '$1');
+}
+
+export function parseTsConfig(src: string): TsConfig {
+  try {
+    const raw = JSON.parse(stripJsonComments(src)) as {
+      compilerOptions?: {
+        target?: string;
+        baseUrl?: string;
+        paths?: Record<string, string[]>;
+        strict?: boolean;
+        jsx?: string;
+      };
+    };
+    const co = raw.compilerOptions ?? {};
+    return {
+      target: typeof co.target === 'string' ? co.target : undefined,
+      baseUrl: typeof co.baseUrl === 'string' ? co.baseUrl : undefined,
+      paths: co.paths && typeof co.paths === 'object' ? co.paths : undefined,
+      strict: typeof co.strict === 'boolean' ? co.strict : undefined,
+      jsx: typeof co.jsx === 'string' ? co.jsx : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Normalizes a workspace-relative path to a POSIX module path without extension. */
+export function normalizeModulePath(relPath: string): string {
+  const posix = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return posix
+    .replace(/\.d\.[cm]?ts$/i, '')
+    .replace(/\.[cm]?[jt]sx?$/i, '')
+    .replace(/\/index$/i, '');
+}
+
+/**
+ * Resolves an import specifier (`./utils`, `../models/user`, `@/api/client`)
+ * from `fromModule` (POSIX path without extension) against optional `tsconfig`
+ * `paths` / `baseUrl`, returning candidate normalized module keys in priority order.
+ */
+export function resolveSpecifierCandidates(
+  fromRelPath: string,
+  specifier: string,
+  tsconfig?: TsConfig,
+): string[] {
+  const cleanSpec = specifier.replace(/\.[cm]?[jt]sx?$/i, '');
+  const candidates: string[] = [];
+
+  if (cleanSpec.startsWith('.')) {
+    const fromDir = fromRelPath.replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+    const parts = (fromDir ? `${fromDir}/${cleanSpec}` : cleanSpec).split('/');
+    const stack: string[] = [];
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      if (part === '..') stack.pop();
+      else stack.push(part);
+    }
+    const joined = stack.join('/');
+    candidates.push(joined);
+    candidates.push(`${joined}/index`);
+    return candidates;
+  }
+
+  // TypeScript `paths` mapping
+  if (tsconfig?.paths) {
+    const basePrefix = tsconfig.baseUrl && tsconfig.baseUrl !== '.' ? `${tsconfig.baseUrl.replace(/^\.\/|\/$/g, '')}/` : '';
+    for (const [pattern, targets] of Object.entries(tsconfig.paths)) {
+      const star = pattern.indexOf('*');
+      if (star === -1) {
+        if (cleanSpec === pattern) {
+          for (const t of targets) {
+            const norm = normalizeModulePath(`${basePrefix}${t.replace(/^\.\//, '')}`);
+            candidates.push(norm);
+          }
+        }
+      } else {
+        const prefix = pattern.slice(0, star);
+        const suffix = pattern.slice(star + 1);
+        if (cleanSpec.startsWith(prefix) && cleanSpec.endsWith(suffix)) {
+          const matched = cleanSpec.slice(prefix.length, cleanSpec.length - suffix.length);
+          for (const t of targets) {
+            const replaced = t.replace('*', matched).replace(/^\.\//, '');
+            candidates.push(normalizeModulePath(`${basePrefix}${replaced}`));
+          }
+        }
+      }
+    }
+  }
+
+  if (tsconfig?.baseUrl) {
+    const basePrefix = tsconfig.baseUrl === '.' ? '' : `${tsconfig.baseUrl.replace(/^\.\/|\/$/g, '')}/`;
+    candidates.push(normalizeModulePath(`${basePrefix}${cleanSpec}`));
+  }
+
+  // Bare package / node built-in specifier (e.g. `node:fs`, `fs`, `react`)
+  candidates.push(cleanSpec);
+  if (cleanSpec.startsWith('node:')) {
+    candidates.push(cleanSpec.slice(5));
+  } else {
+    candidates.push(`node:${cleanSpec}`);
+  }
+  return candidates;
+}

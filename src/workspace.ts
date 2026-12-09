@@ -1,0 +1,464 @@
+/**
+ * Keeps the core index synchronized with the workspace, bundled ES/DOM/Node
+ * `.d.ts` stubs, `tsconfig.json`, `node_modules/@types`, and open editors.
+ */
+import { existsSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+import * as vscode from 'vscode';
+import type { Span } from './core/ast';
+import { globToRegExp, matchesAny } from './core/glob';
+import { Index } from './core/index';
+import { openDoc, Service, type Doc } from './core/service';
+import type { FileInfo } from './core/symbols';
+import { normalizeModulePath, parseTsConfig } from './core/tsconfig';
+import { mayMention, wordFilter } from './core/words';
+
+const BATCH = 64;
+const FOLDER_SETTLE_MS = 1000;
+const MAX_NODE_TYPES_FILES = 1500;
+const JS_TS_GLOB = '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}';
+const JS_TS_RE = /\.[cm]?[jt]sx?$/i;
+const decoder = new TextDecoder();
+
+export const JS_TS_LANGS = new Set(['javascript', 'javascriptreact', 'typescript', 'typescriptreact']);
+
+export type Text = Pick<Doc, 'src'>;
+const lineStarts = new WeakMap<Text, number[]>();
+
+/** Converts a character-offset span to a VS Code Range without requiring a full parse. */
+export function rangeOf(doc: Text, span: Span): vscode.Range {
+  let starts = lineStarts.get(doc);
+  if (!starts) {
+    starts = [0];
+    for (let i = doc.src.indexOf('\n'); i >= 0; i = doc.src.indexOf('\n', i + 1)) {
+      starts.push(i + 1);
+    }
+    lineStarts.set(doc, starts);
+  }
+  const position = (offset: number): vscode.Position => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return new vscode.Position(low, Math.max(0, offset - starts[low]));
+  };
+  return new vscode.Range(position(span.start), position(span.end));
+}
+
+function declarationFingerprint(info: FileInfo): string {
+  const parts: string[] = [];
+  for (const s of info.symbols) {
+    const params = s.params?.map((p) => `${p.rest ? '...' : ''}${p.name}:${p.type ?? ''}`).join(',') ?? '';
+    const members = s.members?.map((m) => `${m.kind}:${m.name}:${m.type ?? ''}`).join(';') ?? '';
+    parts.push(`${s.kind}:${s.fqn}:${s.type ?? ''}:${s.exported ? '1' : '0'}:${s.deprecated ? '1' : '0'}:(${params}):[${members}]`);
+  }
+  return parts.join('\n');
+}
+
+export class Workspace implements vscode.Disposable {
+  readonly index = new Index();
+  readonly service = new Service(this.index);
+  ready: Promise<void> = Promise.resolve();
+  indexing = false;
+  indexed = false;
+
+  private readonly open = new Map<string, { version: number; doc: Doc }>();
+  private readonly stale = new Set<vscode.TextDocument>();
+  private readonly stubs = new Set<string>();
+  private readonly words = new Map<string, Uint32Array>();
+  private readonly reads = new Map<string, number>();
+  private readonly excludes = new Map<string, RegExp[]>();
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+  private readonly declChanged = new vscode.EventEmitter<string>();
+  readonly onDidChangeDeclarations = this.declChanged.event;
+  private readonly disposables: vscode.Disposable[] = [this.changed, this.declChanged];
+
+  constructor(private readonly stubsFolder: vscode.Uri, private readonly log: vscode.LogOutputChannel) {
+    const watcher = vscode.workspace.createFileSystemWatcher(JS_TS_GLOB);
+    const fromDisk = (uri: vscode.Uri): void => {
+      if (!this.open.has(uri.toString()) && this.isIndexable(uri) && !this.excluded(uri)) {
+        void this.indexFile(uri, this.maxFileSize(uri)).then(() => this.changed.fire());
+      }
+    };
+
+    const tsConfigWatcher = vscode.workspace.createFileSystemWatcher('**/{tsconfig,jsconfig}.json');
+    const reloadConfig = (): void => {
+      void this.loadTsConfig().then(() => this.changed.fire());
+    };
+
+    const deleted = new Set<string>();
+    const created = new Set<string>();
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const within = (folders: Set<string>, uri: string): boolean => {
+      for (let slash = uri.lastIndexOf('/'); slash > 0; slash = uri.lastIndexOf('/', slash - 1)) {
+        if (folders.has(uri.slice(0, slash))) return true;
+      }
+      return false;
+    };
+
+    const settled = async (): Promise<void> => {
+      const gone = new Set(deleted);
+      deleted.clear();
+      for (const key of [...this.index.files.keys()]) {
+        if (within(gone, key) && !this.open.has(key)) this.forget(key);
+      }
+      const uris = new Set(created);
+      created.clear();
+      for (const uri of [...uris].filter((t) => !within(uris, t)).map((t) => vscode.Uri.parse(t))) {
+        const stat = await Promise.resolve(vscode.workspace.fs.stat(uri)).catch(() => undefined);
+        if (stat && stat.type & vscode.FileType.Directory) {
+          const maxSize = this.maxFileSize(uri);
+          const files = (await vscode.workspace.findFiles(new vscode.RelativePattern(uri, JS_TS_GLOB), this.excludeGlob()))
+            .filter((file) => !this.open.has(file.toString()));
+          for (let i = 0; i < files.length; i += BATCH) {
+            await Promise.all(files.slice(i, i + BATCH).map((f) => this.indexFile(f, maxSize)));
+          }
+        }
+      }
+      this.changed.fire();
+    };
+
+    const later = (): void => {
+      clearTimeout(settle);
+      settle = setTimeout(() => void settled().catch((e) => this.log.debug(`Folders not updated: ${String(e)}`)), FOLDER_SETTLE_MS);
+    };
+
+    const anyWatcher = vscode.workspace.createFileSystemWatcher('**', false, true, false);
+    this.disposables.push(
+      anyWatcher,
+      anyWatcher.onDidCreate((uri) => {
+        if (!JS_TS_RE.test(uri.path) && !this.excluded(uri)) {
+          created.add(uri.toString());
+          later();
+        }
+      }),
+      anyWatcher.onDidDelete((uri) => {
+        if (!JS_TS_RE.test(uri.path)) {
+          deleted.add(uri.toString());
+          later();
+        }
+      }),
+      { dispose: () => clearTimeout(settle) },
+      tsConfigWatcher,
+      tsConfigWatcher.onDidCreate(reloadConfig),
+      tsConfigWatcher.onDidChange(reloadConfig),
+      tsConfigWatcher.onDidDelete(reloadConfig),
+      watcher,
+      watcher.onDidCreate(fromDisk),
+      watcher.onDidChange(fromDisk),
+      watcher.onDidDelete((uri) => {
+        this.forget(uri.toString());
+        this.changed.fire();
+      }),
+      vscode.workspace.onDidChangeTextDocument((event) => {
+        if (JS_TS_LANGS.has(event.document.languageId)) {
+          this.stale.add(event.document);
+        }
+      }),
+      vscode.workspace.onDidCloseTextDocument((document) => {
+        this.stale.delete(document);
+        if (this.open.delete(document.uri.toString())) {
+          fromDisk(document.uri);
+        }
+      }),
+      vscode.workspace.onDidDeleteFiles((event) => {
+        for (const uri of event.files) this.forgetPrefix(uri.toString());
+        this.changed.fire();
+      }),
+      vscode.workspace.onDidRenameFiles((event) => {
+        for (const { oldUri, newUri } of event.files) {
+          this.forgetPrefix(oldUri.toString());
+          if (JS_TS_RE.test(newUri.path)) fromDisk(newUri);
+          else if (!this.excluded(newUri)) {
+            created.add(newUri.toString());
+            later();
+          }
+        }
+        this.changed.fire();
+      }),
+    );
+  }
+
+  dispose(): void {
+    vscode.Disposable.from(...this.disposables).dispose();
+  }
+
+  isStub(uri: string): boolean {
+    return this.stubs.has(uri);
+  }
+
+  isIndexable(uri: vscode.Uri): boolean {
+    return uri.scheme === 'file' || uri.scheme === 'untitled'
+      || vscode.workspace.workspaceFolders?.some((f) => f.uri.scheme === uri.scheme) === true;
+  }
+
+  private maxFileSize(scope?: vscode.Uri): number {
+    return vscode.workspace.getConfiguration('openjs.index', scope).get<number>('maxFileSize', 1_000_000);
+  }
+
+  private excludeGlob(): string | null {
+    const exclude = vscode.workspace.getConfiguration('openjs.index').get<string[]>('exclude', []);
+    return exclude.length > 0 ? `{${exclude.join(',')}}` : null;
+  }
+
+  private excluded(uri: vscode.Uri): boolean {
+    const globs = vscode.workspace.getConfiguration('openjs.index', uri).get<string[]>('exclude', []);
+    const key = globs.join('\n');
+    let compiled = this.excludes.get(key);
+    if (!compiled) {
+      this.excludes.set(key, compiled = globs.map(globToRegExp));
+    }
+    return matchesAny(vscode.workspace.asRelativePath(uri, false), compiled);
+  }
+
+  relPathFor(uri: vscode.Uri): string {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder) return relative(folder.uri.fsPath, uri.fsPath).replace(/\\/g, '/');
+    return uri.path.split('/').pop() ?? '';
+  }
+
+  flush(): void {
+    const changed = [...this.stale];
+    this.stale.clear();
+    for (const document of changed) {
+      if (!document.isClosed) this.doc(document);
+    }
+  }
+
+  doc(document: vscode.TextDocument): Doc {
+    this.stale.delete(document);
+    this.flush();
+    const key = document.uri.toString();
+    const cached = this.open.get(key);
+    if (cached?.version === document.version) return cached.doc;
+
+    const rel = this.relPathFor(document.uri);
+    const modKey = normalizeModulePath(rel);
+    const doc = openDoc(key, document.getText(), rel, modKey);
+    this.open.set(key, { version: document.version, doc });
+    if (this.isIndexable(document.uri)) {
+      const prev = this.index.files.get(key);
+      const prevSig = prev ? declarationFingerprint(prev) : undefined;
+      this.index.set(doc.info);
+      const nextSig = declarationFingerprint(doc.info);
+      if (prevSig !== nextSig) {
+        this.declChanged.fire(key);
+      }
+    }
+    return doc;
+  }
+
+  async textAt(uri: string): Promise<Text | undefined> {
+    const open = this.open.get(uri);
+    if (open) return open.doc;
+    try {
+      const parsed = vscode.Uri.parse(uri);
+      const bytes = parsed.scheme === 'file' ? await readFile(parsed.fsPath) : await vscode.workspace.fs.readFile(parsed);
+      return { src: decoder.decode(bytes) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async docAt(uri: string): Promise<Doc | undefined> {
+    const open = this.open.get(uri);
+    if (open) return open.doc;
+    const text = await this.textAt(uri);
+    if (!text) return undefined;
+    const parsed = vscode.Uri.parse(uri);
+    const rel = this.relPathFor(parsed);
+    return openDoc(uri, text.src, rel, normalizeModulePath(rel));
+  }
+
+  /** Fast Bloom-filtered list of workspace URIs that may mention `word`. */
+  candidateUris(word: string): string[] {
+    const out: string[] = [];
+    for (const uri of this.index.files.keys()) {
+      if (this.stubs.has(uri)) continue;
+      const openDocEntry = this.open.get(uri);
+      if (openDocEntry) {
+        if (openDocEntry.doc.src.includes(word)) out.push(uri);
+        continue;
+      }
+      const filter = this.words.get(uri);
+      if (!filter || mayMention(filter, word)) out.push(uri);
+    }
+    return out;
+  }
+
+  private forget(uri: string): void {
+    this.reads.set(uri, (this.reads.get(uri) ?? 0) + 1);
+    this.words.delete(uri);
+    this.index.delete(uri);
+  }
+
+  private forgetPrefix(prefix: string): void {
+    for (const key of [...this.index.files.keys()]) {
+      if (key === prefix || key.startsWith(`${prefix}/`)) {
+        this.forget(key);
+      }
+    }
+  }
+
+  private async indexFile(uri: vscode.Uri, maxSize: number, moduleKeyOverride?: string, isStub = false): Promise<void> {
+    const key = uri.toString();
+    const token = (this.reads.get(key) ?? 0) + 1;
+    this.reads.set(key, token);
+    try {
+      const bytes = uri.scheme === 'file' ? await readFile(uri.fsPath) : await vscode.workspace.fs.readFile(uri);
+      if (this.reads.get(key) !== token || bytes.byteLength > maxSize) return;
+      const src = decoder.decode(bytes);
+      const rel = this.relPathFor(uri);
+      const modKey = moduleKeyOverride ?? normalizeModulePath(rel);
+      const doc = openDoc(key, src, rel, modKey);
+      if (this.reads.get(key) !== token) return;
+      this.index.set(doc.info);
+      if (isStub) {
+        this.stubs.add(key);
+      } else {
+        this.words.set(key, wordFilter(src));
+      }
+    } catch {
+      // Unreadable or vanished file
+    }
+  }
+
+  private async loadTsConfig(): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return;
+    for (const name of ['tsconfig.json', 'jsconfig.json']) {
+      const p = join(folder.uri.fsPath, name);
+      if (existsSync(p)) {
+        try {
+          const text = await readFile(p, 'utf8');
+          this.index.tsconfig = parseTsConfig(text);
+          return;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private async indexNodeModulesTypes(): Promise<void> {
+    if (!vscode.workspace.getConfiguration('openjs.index').get<boolean>('nodeModulesTypes', true)) return;
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return;
+    let count = 0;
+
+    // 1. `@types/*` packages
+    const typesDir = join(folder.uri.fsPath, 'node_modules', '@types');
+    if (existsSync(typesDir)) {
+      try {
+        const pkgs = await readdir(typesDir, { withFileTypes: true });
+        for (const pkg of pkgs) {
+          if (!pkg.isDirectory() || count >= MAX_NODE_TYPES_FILES) continue;
+          const entry = join(typesDir, pkg.name, 'index.d.ts');
+          if (existsSync(entry)) {
+            await this.indexFile(vscode.Uri.file(entry), 512_000, pkg.name, true);
+            count++;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Direct dependencies in workspace `package.json` shipping bundled `.d.ts`
+    const rootPkg = join(folder.uri.fsPath, 'package.json');
+    if (existsSync(rootPkg)) {
+      try {
+        const pkgData = JSON.parse(await readFile(rootPkg, 'utf8')) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const names = new Set([
+          ...Object.keys(pkgData.dependencies ?? {}),
+          ...Object.keys(pkgData.devDependencies ?? {}),
+        ]);
+        for (const dep of names) {
+          if (count >= MAX_NODE_TYPES_FILES || dep.startsWith('@types/')) continue;
+          const depDir = join(folder.uri.fsPath, 'node_modules', dep);
+          const depPkgPath = join(depDir, 'package.json');
+          if (!existsSync(depPkgPath)) continue;
+          try {
+            const depPkg = JSON.parse(await readFile(depPkgPath, 'utf8')) as {
+              types?: string;
+              typings?: string;
+              exports?: Record<string, unknown>;
+            };
+            let relTypes = depPkg.types ?? depPkg.typings;
+            if (!relTypes && depPkg.exports && typeof depPkg.exports === 'object') {
+              const rootExp = (depPkg.exports as Record<string, unknown>)['.'];
+              if (rootExp && typeof rootExp === 'object' && typeof (rootExp as Record<string, unknown>).types === 'string') {
+                relTypes = (rootExp as Record<string, unknown>).types as string;
+              }
+            }
+            if (relTypes) {
+              const dtsPath = join(depDir, relTypes);
+              if (existsSync(dtsPath)) {
+                await this.indexFile(vscode.Uri.file(dtsPath), 512_000, dep, true);
+                count++;
+              }
+            }
+          } catch {
+            // ignore malformed dep package.json
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  scan(): Promise<void> {
+    this.indexing = true;
+    const run = async (): Promise<void> => {
+      const t0 = Date.now();
+      await this.loadTsConfig();
+
+      // 1. Bundled ES / DOM / Node .d.ts stubs
+      try {
+        const entries = await vscode.workspace.fs.readDirectory(this.stubsFolder);
+        await Promise.all(
+          entries
+            .filter(([name]) => name.endsWith('.d.ts'))
+            .map(([name]) => this.indexFile(vscode.Uri.joinPath(this.stubsFolder, name), 2_000_000, '', true)),
+        );
+      } catch (e) {
+        this.log.warn(`Stubs not loaded: ${String(e)}`);
+      }
+
+      // 2. Workspace JS/TS files
+      const maxSize = this.maxFileSize();
+      const files = await vscode.workspace.findFiles(JS_TS_GLOB, this.excludeGlob());
+      for (let i = 0; i < files.length; i += BATCH) {
+        await Promise.all(
+          files.slice(i, i + BATCH)
+            .filter((f) => !this.open.has(f.toString()))
+            .map((f) => this.indexFile(f, maxSize)),
+        );
+      }
+
+      // 3. Open editors win over disk
+      for (const doc of vscode.workspace.textDocuments) {
+        if (JS_TS_LANGS.has(doc.languageId)) this.doc(doc);
+      }
+
+      // 4. Optional `node_modules/@types/*` entry stubs
+      await this.indexNodeModulesTypes();
+
+      this.indexing = false;
+      this.indexed = true;
+      this.log.info(`Indexed ${this.index.files.size} files (${this.index.symbolCount} symbols) in ${Date.now() - t0} ms`);
+      this.changed.fire();
+    };
+    this.ready = run();
+    return this.ready;
+  }
+}

@@ -1,0 +1,177 @@
+/**
+ * External JS/TS analyzer & formatter integration (ESLint, Biome, Oxlint,
+ * `tsc`, Prettier), driven from tables and gated on trusted workspaces.
+ */
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import * as vscode from 'vscode';
+import { parseBiomeJson, parseEslintJson, parseOxlintJson, parseTscOutput, type ExternalDiagnostic } from './core/tools';
+import { JS_TS_LANGS } from './workspace';
+
+interface AnalyzerSpec {
+  id: 'eslint' | 'biome' | 'oxlint' | 'tsc';
+  bin: string;
+  configFiles: string[];
+  args: (file?: string) => string[];
+  parse: (stdout: string) => ExternalDiagnostic[];
+}
+
+const ANALYZERS: AnalyzerSpec[] = [
+  {
+    id: 'eslint',
+    bin: 'eslint',
+    configFiles: ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', '.eslintrc.json', '.eslintrc.js'],
+    args: (file) => ['--format', 'json', ...(file ? [file] : ['.'])],
+    parse: parseEslintJson,
+  },
+  {
+    id: 'biome',
+    bin: 'biome',
+    configFiles: ['biome.json', 'biome.jsonc'],
+    args: (file) => ['lint', '--reporter=json', ...(file ? [file] : ['.'])],
+    parse: parseBiomeJson,
+  },
+  {
+    id: 'oxlint',
+    bin: 'oxlint',
+    configFiles: ['.oxlintrc.json', 'oxlint.json'],
+    args: (file) => ['--format', 'json', ...(file ? [file] : ['.'])],
+    parse: parseOxlintJson,
+  },
+  {
+    id: 'tsc',
+    bin: 'tsc',
+    configFiles: ['tsconfig.json'],
+    args: () => ['--noEmit', '--pretty', 'false'],
+    parse: parseTscOutput,
+  },
+];
+
+export interface Tools {
+  disposables: vscode.Disposable[];
+  /** Formats a document via Prettier or Biome when `openjs.format.engine` selects one; returns `undefined` to fall back to built-in. */
+  format(document: vscode.TextDocument): Promise<vscode.TextEdit[] | undefined>;
+}
+
+export function registerTools(log: vscode.LogOutputChannel): Tools {
+  const collection = vscode.languages.createDiagnosticCollection('openjs-tools');
+
+  const resolveBin = (folder: vscode.WorkspaceFolder, bin: string, custom: string): [string, string[]] | undefined => {
+    if (custom) {
+      const parts = custom.split(/\s+/);
+      return [parts[0], parts.slice(1)];
+    }
+    const binExt = process.platform === 'win32' ? '.cmd' : '';
+    const localBin = join(folder.uri.fsPath, 'node_modules', '.bin', `${bin}${binExt}`);
+    if (existsSync(localBin)) return [localBin, []];
+    return undefined;
+  };
+
+  const runAnalyzer = (spec: AnalyzerSpec, folder: vscode.WorkspaceFolder, file?: string): Promise<ExternalDiagnostic[]> => {
+    const cfg = vscode.workspace.getConfiguration(`openjs.${spec.id}`, folder.uri);
+    const custom = cfg.get<string>('command', '').trim();
+    const hasConfig = spec.configFiles.some((f) => existsSync(join(folder.uri.fsPath, f)));
+    const resolved = resolveBin(folder, spec.bin, custom);
+    if (!resolved || (!custom && !hasConfig)) return Promise.resolve([]);
+    const [cmd, baseArgs] = resolved;
+
+    return new Promise((resolve) => {
+      execFile(
+        cmd,
+        [...baseArgs, ...spec.args(file)],
+        { cwd: folder.uri.fsPath, timeout: 30_000, shell: process.platform === 'win32' && cmd.endsWith('.cmd') },
+        (_err, stdout) => {
+          const parsed = spec.parse(stdout);
+          log.debug(`${spec.id} reported ${parsed.length} diagnostic(s)`);
+          resolve(parsed);
+        },
+      );
+    });
+  };
+
+  const formatExternal = async (document: vscode.TextDocument): Promise<vscode.TextEdit[] | undefined> => {
+    const engine = vscode.workspace.getConfiguration('openjs.format', document.uri).get<string>('engine', 'openjs');
+    if (engine !== 'prettier' && engine !== 'biome') return undefined;
+    if (!vscode.workspace.isTrusted) return [];
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri) ?? vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return [];
+
+    const custom = vscode.workspace.getConfiguration(`openjs.${engine}`, document.uri).get<string>('command', '').trim();
+    const resolved = resolveBin(folder, engine, custom);
+    if (!resolved) return [];
+    const [cmd, baseArgs] = resolved;
+    const args = engine === 'prettier'
+      ? [...baseArgs, '--stdin-filepath', document.uri.fsPath]
+      : [...baseArgs, 'format', '--stdin-file-path', document.uri.fsPath];
+
+    const src = document.getText();
+    const out = await new Promise<string | undefined>((resolve) => {
+      const child = spawn(cmd, args, { cwd: folder.uri.fsPath, shell: process.platform === 'win32' && cmd.endsWith('.cmd') });
+      const chunks: Buffer[] = [];
+      child.stdout?.on('data', (c: Buffer) => chunks.push(c));
+      child.on('error', () => resolve(undefined));
+      child.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks).toString('utf8') : undefined));
+      child.stdin?.end(src);
+    });
+
+    if (!out || out === src) return [];
+    return [vscode.TextEdit.replace(new vscode.Range(document.positionAt(0), document.positionAt(src.length)), out)];
+  };
+
+  const publish = (items: ExternalDiagnostic[], folder: vscode.WorkspaceFolder, singleFile?: vscode.Uri): void => {
+    const grouped = new Map<string, vscode.Diagnostic[]>();
+    for (const d of items) {
+      const uri = d.file ? vscode.Uri.file(d.file.startsWith('/') || /^[a-zA-Z]:/.test(d.file) ? d.file : join(folder.uri.fsPath, d.file)) : singleFile;
+      if (!uri) continue;
+      const key = uri.toString();
+      const range = new vscode.Range(d.line, d.column, d.endLine ?? d.line, d.endColumn ?? d.column + 1);
+      const sev = d.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning;
+      const diag = new vscode.Diagnostic(range, d.message, sev);
+      diag.source = d.source;
+      diag.code = d.code;
+      const list = grouped.get(key);
+      if (list) list.push(diag);
+      else grouped.set(key, [diag]);
+    }
+    if (singleFile) {
+      collection.set(singleFile, grouped.get(singleFile.toString()) ?? []);
+    } else {
+      collection.clear();
+      for (const [uri, diags] of grouped.entries()) {
+        collection.set(vscode.Uri.parse(uri), diags);
+      }
+    }
+  };
+
+  return {
+    format: formatExternal,
+    disposables: [
+      collection,
+      vscode.workspace.onDidSaveTextDocument(async (doc) => {
+        if (!vscode.workspace.isTrusted || !JS_TS_LANGS.has(doc.languageId)) return;
+        const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+        if (!folder) return;
+        const all: ExternalDiagnostic[] = [];
+        for (const spec of ANALYZERS) {
+          const mode = vscode.workspace.getConfiguration(`openjs.${spec.id}`, doc.uri).get<string>('run', spec.id === 'tsc' ? 'never' : 'onSave');
+          if (mode === 'onSave') {
+            all.push(...(await runAnalyzer(spec, folder, doc.uri.fsPath)));
+          }
+        }
+        publish(all, folder, doc.uri);
+      }),
+      vscode.commands.registerCommand('openjs.analyseWorkspace', async () => {
+        if (!vscode.workspace.isTrusted) return;
+        const folder = vscode.workspace.workspaceFolders?.[0];
+        if (!folder) return;
+        const all: ExternalDiagnostic[] = [];
+        for (const spec of ANALYZERS) {
+          all.push(...(await runAnalyzer(spec, folder)));
+        }
+        publish(all, folder);
+        void vscode.window.showInformationMessage(vscode.l10n.t('Workspace analysis finished ({0} issue(s)).', all.length));
+      }),
+    ],
+  };
+}

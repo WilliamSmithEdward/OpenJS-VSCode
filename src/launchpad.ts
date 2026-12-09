@@ -1,0 +1,254 @@
+/**
+ * Node.js runtime discovery, rich status bar, and the data-driven OpenJS
+ * Activity Bar Launchpad view + run/REPL/Go-to-Test commands.
+ */
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import * as vscode from 'vscode';
+import { companionPaths, isTestFilePath, starterTestSource } from './core/testrunner';
+import { JS_TS_LANGS, type Workspace } from './workspace';
+
+interface Action {
+  label: string;
+  tip: string;
+  icon: string;
+  command: string;
+  args?: unknown[];
+  onFile?: boolean;
+}
+
+export const GROUPS: { label: string; actions: Action[] }[] = [
+  {
+    label: 'Run',
+    actions: [
+      { label: 'Run Current File', tip: 'Runs the active JavaScript or TypeScript file with Node.js.', icon: 'play', command: 'openjs.runFile', onFile: true },
+      { label: 'Start Node.js REPL', tip: 'Opens an interactive Node.js REPL terminal.', icon: 'terminal', command: 'openjs.startRepl' },
+    ],
+  },
+  {
+    label: 'Debug',
+    actions: [
+      { label: 'Debug Current File', tip: 'Step debugs the active file using the built-in zero-dependency V8 Inspector adapter.', icon: 'debug-alt', command: 'openjs.debugFile', onFile: true },
+    ],
+  },
+  {
+    label: 'Profile',
+    actions: [
+      { label: 'Profile Current File', tip: 'Profiles the active file with V8 --cpu-prof and shows hot lines in the editor.', icon: 'dashboard', command: 'openjs.profileFile', onFile: true },
+      { label: 'Open V8 CPU Profile...', tip: 'Opens a V8 .cpuprofile file in the Profile view.', icon: 'folder-opened', command: 'openjs.openProfile' },
+    ],
+  },
+  {
+    label: 'Test',
+    actions: [
+      { label: 'Run All Tests', tip: 'Runs all discovered Vitest, Jest, and node --test suites in the Testing view.', icon: 'run-all', command: 'testing.runAll' },
+      { label: 'Go to Test or Tested File', tip: 'Switches between a JS/TS file and its companion test file, or offers to create one.', icon: 'go-to-file', command: 'openjs.goToTest', onFile: true },
+      { label: 'Open Test Explorer', tip: 'Focuses the Testing view.', icon: 'beaker', command: 'workbench.view.testing.focus' },
+    ],
+  },
+  {
+    label: 'Workspace',
+    actions: [
+      { label: 'Organize Imports', tip: 'Sorts and removes unused imports in the active file.', icon: 'list-ordered', command: 'openjs.organizeImports', onFile: true },
+      { label: 'Format JS/TS Files...', tip: 'Formats JavaScript and TypeScript files in the workspace.', icon: 'wand', command: 'openjs.formatFiles' },
+      { label: 'Analyse Workspace', tip: 'Runs configured project analyzers (ESLint, Biome, Oxlint, tsc) over the workspace.', icon: 'checklist', command: 'openjs.analyseWorkspace' },
+      { label: 'Reindex Workspace', tip: 'Rebuilds the workspace, tsconfig.json, @types, and stdlib symbol index.', icon: 'refresh', command: 'openjs.reindex' },
+      { label: 'OpenJS Settings', tip: 'Opens the OpenJS Settings page.', icon: 'gear', command: 'openjs.openSettings' },
+      { label: 'Show Log', tip: 'Shows the OpenJS output log.', icon: 'output', command: 'openjs.showLog' },
+      { label: 'Get Started', tip: 'Opens the OpenJS walkthrough: runtime, debugging, and tests.', icon: 'mortar-board', command: 'workbench.action.openWalkthrough', args: ['WilliamSmithE.openjs#openjs.start', false] },
+    ],
+  },
+];
+
+type Row =
+  | { group: (typeof GROUPS)[number] }
+  | { action: Action }
+  | { status: string; detail: string; icon: string; tooltip?: string; warn?: boolean; action?: Action };
+
+export function activeFolder(): vscode.WorkspaceFolder | undefined {
+  const active = vscode.window.activeTextEditor?.document.uri;
+  return (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
+}
+
+export function nodeExecutable(scope?: vscode.Uri): string {
+  const configured = vscode.workspace.getConfiguration('openjs.node', scope).get<string>('executable', '').trim();
+  return configured || 'node';
+}
+
+export function activeJsTsFile(resource?: vscode.Uri): vscode.Uri | undefined {
+  const doc = vscode.window.activeTextEditor?.document;
+  const uri = resource ?? (doc && JS_TS_LANGS.has(doc.languageId) ? doc.uri : undefined);
+  return uri?.scheme === 'file' ? uri : undefined;
+}
+
+function probeNodeVersion(exe: string): Promise<string | undefined> {
+  if (!vscode.workspace.isTrusted) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile(exe, ['-v'], { timeout: 4000 }, (err, stdout) => {
+      resolve(err ? undefined : stdout.trim());
+    });
+  });
+}
+
+export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputChannel): vscode.Disposable[] {
+  const changed = new vscode.EventEmitter<void>();
+  let detectedVersion: string | undefined;
+  let activeExe = nodeExecutable();
+
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  statusBar.command = 'openjs.openSettings';
+
+  const refreshStatus = async (): Promise<void> => {
+    activeExe = nodeExecutable();
+    detectedVersion = await probeNodeVersion(activeExe);
+    const target = workspace.index.tsconfig.target ?? 'ES2025';
+    const label = detectedVersion ? `Node ${detectedVersion}` : vscode.l10n.t('Node.js not found');
+    const icon = workspace.indexing ? '$(sync~spin)' : detectedVersion ? '$(symbol-namespace)' : '$(warning)';
+    const indexed = workspace.indexing
+      ? vscode.l10n.t('Indexing workspace...')
+      : vscode.l10n.t('{0} files, {1} symbols', workspace.index.files.size, workspace.index.symbolCount);
+    statusBar.text = `${icon} OpenJS (${target})`;
+    statusBar.tooltip = new vscode.MarkdownString(
+      `**OpenJS** (${target})\n\n`
+      + `${label} (\`${activeExe}\`)\n\n`
+      + `${indexed}\n\n`
+      + `_${vscode.l10n.t('Click to open OpenJS Settings')}_`,
+    );
+    statusBar.show();
+    void vscode.commands.executeCommand('setContext', 'openjs.nodeFound', Boolean(detectedVersion));
+    changed.fire();
+  };
+
+  void refreshStatus();
+
+  const tree: vscode.TreeDataProvider<Row> = {
+    onDidChangeTreeData: changed.event,
+    getChildren(row) {
+      if (!row) {
+        const statusRows: Row[] = [
+          {
+            status: detectedVersion ? `Node.js ${detectedVersion}` : vscode.l10n.t('Node.js not found'),
+            detail: activeExe,
+            icon: detectedVersion ? 'check' : 'warning',
+            warn: !detectedVersion,
+            tooltip: vscode.l10n.t('Click to open OpenJS Settings'),
+            action: GROUPS[4].actions[4],
+          },
+          {
+            status: vscode.l10n.t('Index'),
+            detail: workspace.indexing
+              ? vscode.l10n.t('Indexing...')
+              : vscode.l10n.t('{0} files, {1} symbols', workspace.index.files.size, workspace.index.symbolCount),
+            icon: 'database',
+          },
+        ];
+        return [...statusRows, ...GROUPS.map((group) => ({ group }))];
+      }
+      if ('group' in row) {
+        return row.group.actions.map((action) => ({ action }));
+      }
+      return [];
+    },
+    getTreeItem(row) {
+      if ('status' in row) {
+        const item = new vscode.TreeItem(row.status, vscode.TreeItemCollapsibleState.None);
+        item.description = row.detail;
+        item.tooltip = row.tooltip ?? `${row.status}: ${row.detail}`;
+        item.iconPath = new vscode.ThemeIcon(row.icon, row.warn ? new vscode.ThemeColor('problemsWarningIcon.foreground') : undefined);
+        if (row.action) {
+          item.command = { command: row.action.command, title: row.status, arguments: row.action.args };
+        }
+        return item;
+      }
+      if ('group' in row) {
+        return new vscode.TreeItem(vscode.l10n.t(row.group.label), vscode.TreeItemCollapsibleState.Expanded);
+      }
+      const label = vscode.l10n.t(row.action.label);
+      const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+      if (row.action.onFile) {
+        const active = activeJsTsFile();
+        if (active) item.description = active.path.split('/').pop();
+      }
+      item.tooltip = vscode.l10n.t(row.action.tip);
+      item.iconPath = new vscode.ThemeIcon(row.action.icon);
+      item.command = { command: row.action.command, title: label, arguments: row.action.args };
+      return item;
+    },
+  };
+
+  return [
+    changed,
+    statusBar,
+    workspace.onDidChange(() => void refreshStatus()),
+    vscode.window.onDidChangeActiveTextEditor(() => changed.fire()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('openjs.node')) void refreshStatus();
+    }),
+    vscode.window.registerTreeDataProvider('openjs.launchpad', tree),
+
+    vscode.commands.registerCommand('openjs.runFile', async (uri?: vscode.Uri) => {
+      if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage(vscode.l10n.t('Running JS/TS is disabled in an untrusted workspace.'));
+        return;
+      }
+      const target = activeJsTsFile(uri);
+      if (!target) {
+        void vscode.window.showInformationMessage(vscode.l10n.t('Open a JavaScript or TypeScript file to run it.'));
+        return;
+      }
+      await vscode.workspace.textDocuments.find((d) => d.uri.toString() === target.toString())?.save();
+      const folder = vscode.workspace.getWorkspaceFolder(target) ?? activeFolder();
+      const rel = vscode.workspace.asRelativePath(target, false);
+      const exe = nodeExecutable(target);
+      log.info(`Running ${rel} with ${exe}`);
+      const task = new vscode.Task(
+        { type: 'openjs', task: `run:${rel}` },
+        folder ?? vscode.TaskScope.Workspace,
+        vscode.l10n.t('Run {0}', rel),
+        'OpenJS',
+        new vscode.ProcessExecution(exe, [target.fsPath], { cwd: folder?.uri.fsPath }),
+      );
+      task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
+      await vscode.tasks.executeTask(task);
+    }),
+
+    vscode.commands.registerCommand('openjs.startRepl', () => {
+      if (!vscode.workspace.isTrusted) return;
+      const term = vscode.window.createTerminal({ name: 'Node.js REPL', shellPath: nodeExecutable() });
+      term.show();
+    }),
+
+    vscode.commands.registerCommand('openjs.goToTest', async (resource?: vscode.Uri) => {
+      const target = activeJsTsFile(resource);
+      const folder = target ? vscode.workspace.getWorkspaceFolder(target) : activeFolder();
+      if (!target || !folder) return;
+      const rel = workspace.relPathFor(target);
+      const candidates = companionPaths(rel);
+      for (const candidate of candidates) {
+        const full = join(folder.uri.fsPath, candidate);
+        if (existsSync(full)) {
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
+          await vscode.window.showTextDocument(doc);
+          return;
+        }
+      }
+      if (!isTestFilePath(rel) && candidates[0]) {
+        const create = vscode.l10n.t('Create Test File');
+        const choice = await vscode.window.showInformationMessage(
+          vscode.l10n.t('No test file found for {0}. Create {1}?', basename(rel), candidates[0]),
+          create,
+        );
+        if (choice === create) {
+          const testUri = vscode.Uri.file(join(folder.uri.fsPath, candidates[0]));
+          const stem = basename(rel).replace(/\.[cm]?[jt]sx?$/i, '');
+          await vscode.workspace.fs.writeFile(testUri, new TextEncoder().encode(starterTestSource(`./${stem}`, stem)));
+          const doc = await vscode.workspace.openTextDocument(testUri);
+          await vscode.window.showTextDocument(doc);
+        }
+      } else {
+        void vscode.window.showInformationMessage(vscode.l10n.t('No companion test or source file found.'));
+      }
+    }),
+  ];
+}

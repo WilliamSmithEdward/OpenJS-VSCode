@@ -1,0 +1,735 @@
+{
+  "name": "openjs",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "1.0.0",
+  "publisher": "WilliamSmithE",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WilliamSmithEdward/OpenJS-VSCode"
+  },
+  "bugs": {
+    "url": "https://github.com/WilliamSmithEdward/OpenJS-VSCode/issues"
+  },
+  "homepage": "https://github.com/WilliamSmithEdward/OpenJS-VSCode#readme",
+  "private": true,
+  "icon": "assets/openjs.png",
+  "galleryBanner": {
+    "color": "#5C3006",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Debuggers",
+    "Testing"
+  ],
+  "keywords": [
+    "javascript",
+    "typescript",
+    "jsx",
+    "tsx",
+    "intellisense",
+    "type-checking",
+    "refactor",
+    "vitest",
+    "jest",
+    "debugger",
+    "profiler"
+  ],
+  "main": "./out/extension.js",
+  "l10n": "./l10n",
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "workspaceContains:package.json",
+    "workspaceContains:tsconfig.json",
+    "onDebugResolve:openjs"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Language features work in an untrusted workspace. Running, debugging, profiling and testing JS/TS and running linters or package scripts are turned off there.",
+      "restrictedConfigurations": [
+        "openjs.node.executable",
+        "openjs.test.command",
+        "openjs.eslint.command",
+        "openjs.biome.command",
+        "openjs.oxlint.command",
+        "openjs.tsc.command",
+        "openjs.prettier.command"
+      ]
+    }
+  },
+  "contributes": {
+    "configurationDefaults": {
+      "javascript.validate.enable": false,
+      "typescript.validate.enable": false,
+      "javascript.suggest.enabled": false,
+      "typescript.suggest.enabled": false
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "openjs",
+          "title": "%viewsContainers.activitybar.openjs.title%",
+          "icon": "assets/openjs-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "openjs": [
+        {
+          "id": "openjs.launchpad",
+          "name": "%views.openjs.launchpad.name%",
+          "icon": "assets/openjs-activity.svg"
+        },
+        {
+          "id": "openjs.profile",
+          "name": "%views.openjs.profile.name%",
+          "icon": "assets/openjs-activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "openjs.profile",
+        "contents": "%viewsWelcome.profile.contents%"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "openjs.start",
+        "title": "%walkthroughs.start.title%",
+        "description": "%walkthroughs.start.description%",
+        "steps": [
+          {
+            "id": "runtime",
+            "title": "%walkthroughs.start.steps.runtime.title%",
+            "description": "%walkthroughs.start.steps.runtime.description%",
+            "media": { "markdown": "assets/walkthrough/runtime.md" },
+            "completionEvents": ["onContext:openjs.nodeFound", "onSettingChanged:openjs.node.executable"]
+          },
+          {
+            "id": "debug",
+            "title": "%walkthroughs.start.steps.debug.title%",
+            "description": "%walkthroughs.start.steps.debug.description%",
+            "media": { "markdown": "assets/walkthrough/debug.md" },
+            "completionEvents": ["onCommand:openjs.debugFile"]
+          },
+          {
+            "id": "test",
+            "title": "%walkthroughs.start.steps.test.title%",
+            "description": "%walkthroughs.start.steps.test.description%",
+            "media": { "markdown": "assets/walkthrough/test.md" },
+            "completionEvents": ["onView:workbench.view.testing"]
+          }
+        ]
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "openjs",
+        "required": ["task"],
+        "properties": {
+          "task": { "type": "string", "description": "%taskDefinitions.openjs.task.description%" }
+        }
+      }
+    ],
+    "breakpoints": [
+      { "language": "javascript" },
+      { "language": "javascriptreact" },
+      { "language": "typescript" },
+      { "language": "typescriptreact" }
+    ],
+    "debuggers": [
+      {
+        "type": "openjs",
+        "label": "%debuggers.openjs.label%",
+        "languages": ["javascript", "javascriptreact", "typescript", "typescriptreact"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": { "type": "string", "description": "%debuggers.openjs.launch.program.description%" },
+              "args": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.args.description%" },
+              "cwd": { "type": "string", "description": "%debuggers.openjs.launch.cwd.description%" },
+              "runtimeExecutable": { "type": "string", "description": "%debuggers.openjs.launch.runtimeExecutable.description%" },
+              "runtimeArgs": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.runtimeArgs.description%" },
+              "env": { "type": "object", "additionalProperties": { "type": "string" }, "default": {}, "description": "%debuggers.openjs.launch.env.description%" },
+              "stopOnEntry": { "type": "boolean", "default": false, "description": "%debuggers.openjs.launch.stopOnEntry.description%" },
+              "skipFiles": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.skipFiles.description%" }
+            }
+          },
+          "attach": {
+            "properties": {
+              "host": { "type": "string", "default": "127.0.0.1", "description": "%debuggers.openjs.attach.host.description%" },
+              "port": { "type": "number", "default": 9229, "description": "%debuggers.openjs.attach.port.description%" }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "openjs",
+            "request": "launch",
+            "name": "Debug Current JS/TS File",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "%debuggers.openjs.snippets.launch.label%",
+            "description": "%debuggers.openjs.snippets.launch.description%",
+            "body": {
+              "type": "openjs",
+              "request": "launch",
+              "name": "Debug Current JS/TS File",
+              "program": "^\"\\${file}\""
+            }
+          },
+          {
+            "label": "%debuggers.openjs.snippets.attach.label%",
+            "description": "%debuggers.openjs.snippets.attach.description%",
+            "body": {
+              "type": "openjs",
+              "request": "attach",
+              "name": "Attach to Node.js Inspector",
+              "host": "127.0.0.1",
+              "port": 9229
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "openjs.runFile",
+        "title": "%commands.runFile.title%",
+        "category": "OpenJS",
+        "icon": "$(play)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.startRepl",
+        "title": "%commands.startRepl.title%",
+        "category": "OpenJS",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.debugFile",
+        "title": "%commands.debugFile.title%",
+        "category": "OpenJS",
+        "icon": "$(debug-alt)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.profileFile",
+        "title": "%commands.profileFile.title%",
+        "category": "OpenJS",
+        "icon": "$(dashboard)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.openProfile",
+        "title": "%commands.openProfile.title%",
+        "category": "OpenJS",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "openjs.profile.sortBySelf",
+        "title": "%commands.profile.sortBySelf.title%",
+        "category": "OpenJS",
+        "icon": "$(symbol-function)"
+      },
+      {
+        "command": "openjs.profile.sortByInclusive",
+        "title": "%commands.profile.sortByInclusive.title%",
+        "category": "OpenJS",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "openjs.profile.close",
+        "title": "%commands.profile.close.title%",
+        "category": "OpenJS",
+        "icon": "$(close)"
+      },
+      {
+        "command": "openjs.goToTest",
+        "title": "%commands.goToTest.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.copyQualifiedName",
+        "title": "%commands.copyQualifiedName.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.showDependencies",
+        "title": "%commands.showDependencies.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.showDependants",
+        "title": "%commands.showDependants.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.analyseWorkspace",
+        "title": "%commands.analyseWorkspace.title%",
+        "category": "OpenJS",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.organizeImports",
+        "title": "%commands.organizeImports.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.formatFiles",
+        "title": "%commands.formatFiles.title%",
+        "category": "OpenJS"
+      },
+      {
+        "command": "openjs.reindex",
+        "title": "%commands.reindex.title%",
+        "category": "OpenJS",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "openjs.openSettings",
+        "title": "%commands.openSettings.title%",
+        "category": "OpenJS",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "openjs.showLog",
+        "title": "%commands.showLog.title%",
+        "category": "OpenJS"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "openjs.runFile",
+          "when": "(resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact) && isWorkspaceTrusted"
+        },
+        {
+          "command": "openjs.debugFile",
+          "when": "(resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact) && isWorkspaceTrusted"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "openjs.copyQualifiedName",
+          "when": "editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact",
+          "group": "9_cutcopypaste@9"
+        },
+        {
+          "command": "openjs.organizeImports",
+          "when": "(editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact) && !editorReadonly",
+          "group": "1_modification@90"
+        },
+        {
+          "command": "openjs.showDependencies",
+          "when": "editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact",
+          "group": "navigation@90"
+        },
+        {
+          "command": "openjs.showDependants",
+          "when": "editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact",
+          "group": "navigation@91"
+        },
+        {
+          "command": "openjs.goToTest",
+          "when": "(editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact) && resourceScheme == file",
+          "group": "navigation@92"
+        },
+        {
+          "command": "openjs.runFile",
+          "when": "(editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@1"
+        },
+        {
+          "command": "openjs.debugFile",
+          "when": "(editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@2"
+        },
+        {
+          "command": "openjs.profileFile",
+          "when": "(editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact) && isWorkspaceTrusted",
+          "group": "z_openjs@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "openjs.organizeImports",
+          "when": "editorLangId == javascript || editorLangId == javascriptreact || editorLangId == typescript || editorLangId == typescriptreact"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "openjs.formatFiles",
+          "when": "explorerResourceIsFolder || resourceLangId == javascript || resourceLangId == javascriptreact || resourceLangId == typescript || resourceLangId == typescriptreact",
+          "group": "z_openjs@9"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "openjs.openSettings",
+          "when": "view == openjs.launchpad",
+          "group": "navigation@1"
+        },
+        {
+          "command": "openjs.reindex",
+          "when": "view == openjs.launchpad",
+          "group": "navigation@2"
+        },
+        {
+          "command": "openjs.profile.sortBySelf",
+          "when": "view == openjs.profile && openjs.profileOpen && openjs.profileOrder == inclusive",
+          "group": "navigation@1"
+        },
+        {
+          "command": "openjs.profile.sortByInclusive",
+          "when": "view == openjs.profile && openjs.profileOpen && openjs.profileOrder == self",
+          "group": "navigation@1"
+        },
+        {
+          "command": "openjs.openProfile",
+          "when": "view == openjs.profile",
+          "group": "navigation@2"
+        },
+        {
+          "command": "openjs.profile.close",
+          "when": "view == openjs.profile && openjs.profileOpen",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "colors": [
+      {
+        "id": "openjs.todoForeground",
+        "description": "%colors.todoForeground.description%",
+        "defaults": {
+          "dark": "#FFB86C",
+          "light": "#B35900",
+          "highContrast": "#FFD700",
+          "highContrastLight": "#7A3D00"
+        }
+      }
+    ],
+    "configuration": [
+      {
+        "title": "%configuration.Runtime.title%",
+        "properties": {
+          "openjs.node.executable": {
+            "type": "string",
+            "order": 0,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Runtime.node.executable.description%"
+          },
+          "openjs.js.target": {
+            "type": "string",
+            "order": 1,
+            "scope": "resource",
+            "default": "",
+            "description": "%configuration.Runtime.js.target.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Index.title%",
+        "properties": {
+          "openjs.index.exclude": {
+            "type": "array",
+            "order": 0,
+            "scope": "resource",
+            "items": { "type": "string" },
+            "default": [
+              "**/node_modules/**",
+              "**/.git/**",
+              "**/dist/**",
+              "**/build/**",
+              "**/out/**",
+              "**/.next/**",
+              "**/.nuxt/**",
+              "**/coverage/**"
+            ],
+            "description": "%configuration.Index.index.exclude.description%"
+          },
+          "openjs.index.maxFileSize": {
+            "type": "integer",
+            "order": 1,
+            "scope": "resource",
+            "default": 1000000,
+            "minimum": 1000,
+            "description": "%configuration.Index.index.maxFileSize.description%"
+          },
+          "openjs.index.nodeModulesTypes": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Index.index.nodeModulesTypes.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Problems.title%",
+        "properties": {
+          "openjs.diagnostics.enable": {
+            "type": "boolean",
+            "order": 0,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Problems.diagnostics.enable.description%"
+          },
+          "openjs.diagnostics.scope": {
+            "type": "string",
+            "order": 1,
+            "scope": "resource",
+            "enum": ["open", "workspace"],
+            "default": "open",
+            "description": "%configuration.Problems.diagnostics.scope.description%"
+          },
+          "openjs.diagnostics.problems": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Problems.diagnostics.problems.description%"
+          },
+          "openjs.diagnostics.exclude": {
+            "type": "array",
+            "order": 3,
+            "scope": "resource",
+            "items": { "type": "string" },
+            "default": ["**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**"],
+            "description": "%configuration.Problems.diagnostics.exclude.description%"
+          },
+          "openjs.diagnostics.severity": {
+            "type": "object",
+            "order": 4,
+            "scope": "resource",
+            "default": {},
+            "description": "%configuration.Problems.diagnostics.severity.description%"
+          },
+          "openjs.eslint.run": {
+            "type": "string",
+            "order": 5,
+            "scope": "resource",
+            "enum": ["onSave", "never"],
+            "default": "onSave",
+            "description": "%configuration.Problems.eslint.run.description%"
+          },
+          "openjs.eslint.command": {
+            "type": "string",
+            "order": 6,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Problems.eslint.command.description%"
+          },
+          "openjs.biome.run": {
+            "type": "string",
+            "order": 7,
+            "scope": "resource",
+            "enum": ["onSave", "never"],
+            "default": "onSave",
+            "description": "%configuration.Problems.biome.run.description%"
+          },
+          "openjs.biome.command": {
+            "type": "string",
+            "order": 8,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Problems.biome.command.description%"
+          },
+          "openjs.oxlint.run": {
+            "type": "string",
+            "order": 9,
+            "scope": "resource",
+            "enum": ["onSave", "never"],
+            "default": "onSave",
+            "description": "%configuration.Problems.oxlint.run.description%"
+          },
+          "openjs.oxlint.command": {
+            "type": "string",
+            "order": 10,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Problems.oxlint.command.description%"
+          },
+          "openjs.tsc.run": {
+            "type": "string",
+            "order": 11,
+            "scope": "resource",
+            "enum": ["onSave", "never"],
+            "default": "never",
+            "description": "%configuration.Problems.tsc.run.description%"
+          },
+          "openjs.tsc.command": {
+            "type": "string",
+            "order": 12,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Problems.tsc.command.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Formatting.title%",
+        "properties": {
+          "openjs.format.engine": {
+            "type": "string",
+            "order": 0,
+            "scope": "resource",
+            "enum": ["openjs", "prettier", "biome"],
+            "default": "openjs",
+            "description": "%configuration.Formatting.format.engine.description%"
+          },
+          "openjs.format.semicolons": {
+            "type": "string",
+            "order": 1,
+            "scope": "resource",
+            "enum": ["keep", "always"],
+            "default": "keep",
+            "description": "%configuration.Formatting.format.semicolons.description%"
+          },
+          "openjs.prettier.command": {
+            "type": "string",
+            "order": 2,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Formatting.prettier.command.description%"
+          },
+          "openjs.paste.addImports": {
+            "type": "boolean",
+            "order": 3,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.Formatting.paste.addImports.description%"
+          },
+          "openjs.files.updateImports": {
+            "type": "string",
+            "order": 4,
+            "scope": "resource",
+            "enum": ["prompt", "always", "never"],
+            "default": "prompt",
+            "description": "%configuration.Formatting.files.updateImports.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.CodeLensandInlayHints.title%",
+        "properties": {
+          "openjs.codeLens.references": {
+            "type": "boolean",
+            "order": 0,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.CodeLensandInlayHints.codeLens.references.description%"
+          },
+          "openjs.codeLens.implementations": {
+            "type": "boolean",
+            "order": 1,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.CodeLensandInlayHints.codeLens.implementations.description%"
+          },
+          "openjs.codeLens.overrides": {
+            "type": "boolean",
+            "order": 2,
+            "scope": "resource",
+            "default": true,
+            "description": "%configuration.CodeLensandInlayHints.codeLens.overrides.description%"
+          },
+          "openjs.inlayHints.parameterNames": {
+            "type": "string",
+            "order": 3,
+            "scope": "resource",
+            "enum": ["none", "literals", "all"],
+            "default": "literals",
+            "description": "%configuration.CodeLensandInlayHints.inlayHints.parameterNames.description%"
+          },
+          "openjs.inlayHints.variableTypes": {
+            "type": "boolean",
+            "order": 4,
+            "scope": "resource",
+            "default": false,
+            "description": "%configuration.CodeLensandInlayHints.inlayHints.variableTypes.description%"
+          },
+          "openjs.inlayHints.returnTypes": {
+            "type": "boolean",
+            "order": 5,
+            "scope": "resource",
+            "default": false,
+            "description": "%configuration.CodeLensandInlayHints.inlayHints.returnTypes.description%"
+          },
+          "openjs.todo.keywords": {
+            "type": "array",
+            "order": 6,
+            "scope": "resource",
+            "items": { "type": "string", "pattern": "^\\w+$" },
+            "uniqueItems": true,
+            "default": ["TODO", "FIXME", "HACK", "XXX", "BUG"],
+            "description": "%configuration.CodeLensandInlayHints.todo.keywords.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Testing.title%",
+        "properties": {
+          "openjs.test.command": {
+            "type": "string",
+            "order": 0,
+            "scope": "machine-overridable",
+            "default": "",
+            "description": "%configuration.Testing.test.command.description%"
+          }
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "package": "npm run check-types && node esbuild.js --production",
+    "vsix": "vsce package",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "npm run compile && vscode-test",
+    "check": "npm run compile && node scripts/l10n.js --check && npm test",
+    "l10n": "node scripts/l10n.js"
+  },
+  "overrides": {
+    "@vscode/test-cli": {
+      "mocha": "12.0.3"
+    },
+    "@azure/identity": {
+      "@azure/msal-node": "7.1.1"
+    },
+    "glob": "14.0.6",
+    "minimatch": "11.0.10"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.95.0",
+    "@vscode/test-cli": "0.0.15",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
+    "mocha": "12.0.3",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

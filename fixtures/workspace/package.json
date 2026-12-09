@@ -1,0 +1,9 @@
+{
+  "name": "openjs-fixture",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "hello": "node -e \"console.log('hi')\"",
+    "test": "node --test"
+  }
+}

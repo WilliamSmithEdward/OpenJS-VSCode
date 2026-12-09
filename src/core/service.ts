@@ -1,0 +1,1129 @@
+/**
+ * Core JS/TS language intelligence service (zero `vscode` imports).
+ *
+ * Provides document parsing, type inference & control-flow narrowing, name
+ * resolution, Visual Studio Quick Info hovers, completions (with auto-imports),
+ * signature help, cross-file references, semantic tokens, inlay hints, and
+ * fuzzy workspace symbol search.
+ */
+import {
+  pathAt, walk, type ArrowFunction, type CallExpr,
+  type Expr, type FunctionDecl, type FunctionExpr, type MemberExpr, type MethodDef,
+  type Node, type Pattern, type Program, type Span, type SyntaxError,
+} from './ast';
+import type { Index } from './index';
+import type { DocNotes } from './jsdoc';
+import { KEYWORDS, type Comment, type Token } from './lexer';
+import { parse } from './parser';
+import { analyze, type FileInfo, type Sym, type SymKind } from './symbols';
+
+export interface Doc {
+  uri: string;
+  src: string;
+  program: Program;
+  tokens: Token[];
+  comments: Comment[];
+  errors: SyntaxError[];
+  info: FileInfo;
+  isTs: boolean;
+  isJsx: boolean;
+  tooDeep?: boolean;
+}
+
+export function openDoc(uri: string, src: string, relPath = '', moduleKey = ''): Doc {
+  const isDts = /\.d\.[cm]?ts$/i.test(uri) || /\.d\.[cm]?ts$/i.test(relPath);
+  const isTs = isDts || /\.[cm]?tsx?$/i.test(uri) || /\.[cm]?tsx?$/i.test(relPath);
+  const isJsx = !isTs || /\.tsx$/i.test(uri) || /\.tsx$/i.test(relPath);
+  const parsed = parse(src, { ts: isTs, jsx: isJsx });
+  const info = analyze(uri, relPath, moduleKey, parsed.program, isDts);
+  return {
+    uri,
+    src,
+    program: parsed.program,
+    tokens: parsed.tokens,
+    comments: parsed.comments,
+    errors: parsed.errors,
+    info,
+    isTs,
+    isJsx,
+    tooDeep: parsed.tooDeep,
+  };
+}
+
+export interface LocalBinding {
+  name: string;
+  type?: string;
+  start: number;
+  end: number;
+  isParam?: boolean;
+  isConst?: boolean;
+  scopeNode: Node;
+}
+
+export interface Resolved {
+  syms: Sym[];
+  local?: LocalBinding;
+  moduleSpec?: string;
+  range: Span;
+}
+
+export interface HoverInfo {
+  signature: string;
+  summary?: string;
+  notes?: DocNotes;
+  deprecated?: boolean;
+  docsUrl?: string;
+  range: Span;
+}
+
+export interface CompletionItemInfo {
+  label: string;
+  kind: SymKind | 'keyword';
+  detail?: string;
+  sym?: Sym;
+  insertText?: string;
+  deprecated?: boolean;
+  autoImport?: { specifier: string; name: string; isDefault?: boolean };
+}
+
+export interface SignatureHelpInfo {
+  label: string;
+  params: { label: string; doc?: string }[];
+  activeParam: number;
+  summary?: string;
+}
+
+export const TOKEN_TYPES = [
+  'namespace',
+  'class',
+  'interface',
+  'enum',
+  'enumMember',
+  'type',
+  'typeParameter',
+  'function',
+  'method',
+  'property',
+  'parameter',
+  'variable',
+] as const;
+
+export const TOKEN_MODIFIERS = [
+  'declaration',
+  'readonly',
+  'static',
+  'deprecated',
+  'async',
+  'defaultLibrary',
+] as const;
+
+export interface SemanticTokenInfo {
+  start: number;
+  length: number;
+  type: typeof TOKEN_TYPES[number];
+  modifiers: (typeof TOKEN_MODIFIERS[number])[];
+}
+
+export interface InlayHintInfo {
+  offset: number;
+  label: string;
+  kind: 'parameter' | 'type';
+  paddingLeft?: boolean;
+  paddingRight?: boolean;
+  edit?: { start: number; end: number; text: string };
+}
+
+export interface InlayHintOptions {
+  parameterNames: 'none' | 'literals' | 'all';
+  variableTypes: boolean;
+  returnTypes: boolean;
+}
+
+export interface HighlightInfo extends Span {
+  write?: boolean;
+}
+
+export interface CallSiteInfo {
+  callee: Sym;
+  span: Span;
+}
+
+export interface IncomingCallInfo {
+  caller?: Sym;
+  span: Span;
+}
+
+const PRIMITIVE_TO_INTERFACE: Record<string, string> = {
+  string: 'String',
+  number: 'Number',
+  boolean: 'Boolean',
+};
+
+const MDN_GLOBALS = new Set([
+  'Array', 'Object', 'String', 'Number', 'Promise', 'Map', 'Set', 'RegExp',
+  'Date', 'Error', 'Math', 'JSON', 'URL', 'URLSearchParams', 'Headers',
+  'Response', 'AbortController', 'fetch', 'setTimeout', 'setInterval',
+  'console', 'parseInt', 'parseFloat', 'structuredClone',
+]);
+
+export function docsPage(sym: Sym): string | undefined {
+  if (sym.fqn.startsWith('node:')) {
+    const mod = sym.fqn.split('.')[0].slice(5).split('/')[0];
+    return `https://nodejs.org/api/${mod}.html`;
+  }
+  const root = sym.container ?? sym.name;
+  if (MDN_GLOBALS.has(root)) {
+    return `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${root}`;
+  }
+  return undefined;
+}
+
+export function formatSignature(sym: Sym): string {
+  const tp = sym.typeParams?.length ? `<${sym.typeParams.join(', ')}>` : '';
+  const mods = sym.modifiers?.length ? `${sym.modifiers.join(' ')} ` : '';
+  const asyncPrefix = sym.async ? 'async ' : '';
+  switch (sym.kind) {
+    case 'class':
+      return `${mods}class ${sym.name}${tp}`;
+    case 'interface':
+      return `interface ${sym.name}${tp}`;
+    case 'typeAlias':
+      return `type ${sym.name}${tp}${sym.type ? ` = ${sym.type}` : ''}`;
+    case 'enum':
+      return `${mods}enum ${sym.name}`;
+    case 'enumMember':
+      return `(enum member) ${sym.fqn}${sym.type ? `: ${sym.type}` : ''}`;
+    case 'namespace':
+      return `namespace ${sym.name}`;
+    case 'function': {
+      const ps = (sym.params ?? []).map((p) => `${p.rest ? '...' : ''}${p.name}${p.optional ? '?' : ''}${p.type ? `: ${p.type}` : ''}`).join(', ');
+      return `${asyncPrefix}function ${sym.name}${tp}(${ps})${sym.type ? `: ${sym.type}` : ''}`;
+    }
+    case 'method': {
+      const ps = (sym.params ?? []).map((p) => `${p.rest ? '...' : ''}${p.name}${p.optional ? '?' : ''}${p.type ? `: ${p.type}` : ''}`).join(', ');
+      const owner = sym.container ? `${sym.container.split('.').pop()}.` : '';
+      return `(method) ${mods}${asyncPrefix}${owner}${sym.name}${tp}(${ps})${sym.type ? `: ${sym.type}` : ''}`;
+    }
+    case 'property': {
+      const owner = sym.container ? `${sym.container.split('.').pop()}.` : '';
+      return `(property) ${mods}${owner}${sym.name}${sym.type ? `: ${sym.type}` : ''}`;
+    }
+    case 'constant':
+      return `const ${sym.name}${sym.type ? `: ${sym.type}` : ''}`;
+    case 'variable':
+      return `let ${sym.name}${sym.type ? `: ${sym.type}` : ''}`;
+    case 'module':
+      return `module "${sym.name}"`;
+  }
+}
+
+function isFnNode(node: Node): node is FunctionDecl | FunctionExpr | ArrowFunction | MethodDef {
+  return node.kind === 'FunctionDecl' || node.kind === 'FunctionExpr' || node.kind === 'ArrowFunction' || node.kind === 'MethodDef';
+}
+
+function collectPatternBindings(pat: Pattern, out: LocalBinding[], scopeNode: Node, typeHint?: string, isConst?: boolean, isParam?: boolean): void {
+  switch (pat.kind) {
+    case 'Ident':
+      if (pat.name) out.push({ name: pat.name, type: typeHint, start: pat.start, end: pat.end, isConst, isParam, scopeNode });
+      return;
+    case 'AssignPattern':
+      collectPatternBindings(pat.left, out, scopeNode, typeHint, isConst, isParam);
+      return;
+    case 'RestPattern':
+      collectPatternBindings(pat.arg, out, scopeNode, typeHint, isConst, isParam);
+      return;
+    case 'ArrayPattern':
+      for (const item of pat.items) if (item) collectPatternBindings(item, out, scopeNode, undefined, isConst, isParam);
+      return;
+    case 'ObjectPattern':
+      for (const prop of pat.props) collectPatternBindings(prop.value, out, scopeNode, undefined, isConst, isParam);
+      return;
+    case 'Member':
+      return;
+  }
+}
+
+export class Service {
+  private inferDepth = 0;
+  constructor(readonly index: Index) {}
+
+  /** Finds a single local binding by name visible at `offset`, inferring its type only if `needType` is true. */
+  findLocal(doc: Doc, offset: number, name: string, needType = false, existingPath?: readonly Node[]): LocalBinding | undefined {
+    const path = existingPath ?? pathAt(doc.program, offset);
+    for (let i = path.length - 1; i >= 0; i--) {
+      const node = path[i];
+      if (isFnNode(node)) {
+        for (const p of node.params) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(p.pattern, list, node, p.type?.text, false, true);
+          const hit = list.find((b) => b.name === name);
+          if (hit) return hit;
+        }
+      }
+      if (node.kind === 'Catch' && node.param) {
+        const list: LocalBinding[] = [];
+        collectPatternBindings(node.param, list, node, node.paramType?.text ?? 'unknown');
+        const hit = list.find((b) => b.name === name);
+        if (hit) return hit;
+      }
+      if (node.kind === 'For' && node.init?.kind === 'VarDecl') {
+        for (const d of node.init.decls) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(d.id, list, node, d.type?.text, node.init.declKind === 'const');
+          const hit = list.find((b) => b.name === name);
+          if (hit) {
+            if (needType && !hit.type && d.init) hit.type = this.inferExprType(doc, d.init, path);
+            return hit;
+          }
+        }
+      }
+      if ((node.kind === 'ForIn' || node.kind === 'ForOf') && node.left.kind === 'VarDecl') {
+        for (const d of node.left.decls) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(d.id, list, node, d.type?.text, node.left.declKind === 'const');
+          const hit = list.find((b) => b.name === name);
+          if (hit) {
+            if (needType && !hit.type && node.kind === 'ForOf') {
+              const rhsType = this.inferExprType(doc, node.right, path);
+              if (rhsType?.endsWith('[]')) hit.type = rhsType.slice(0, -2);
+            }
+            return hit;
+          }
+        }
+      }
+      if (node.kind === 'Block' || node.kind === 'Program') {
+        // Scan backwards from the last statement before `offset` so the nearest binding wins.
+        for (let sIdx = node.body.length - 1; sIdx >= 0; sIdx--) {
+          const stmt = node.body[sIdx];
+          if (stmt.start > offset && stmt.kind !== 'FunctionDecl') continue;
+          if (stmt.kind === 'VarDecl') {
+            for (const d of stmt.decls) {
+              if (d.start > offset) continue;
+              const inInit = Boolean(d.init && offset >= d.init.start && offset <= d.init.end);
+              if (inInit) continue;
+              const list: LocalBinding[] = [];
+              collectPatternBindings(d.id, list, node, d.type?.text, stmt.declKind === 'const');
+              const hit = list.find((b) => b.name === name);
+              if (hit) {
+                if (needType && !hit.type && d.init) hit.type = this.inferExprType(doc, d.init, path);
+                return hit;
+              }
+            }
+          } else if (stmt.kind === 'FunctionDecl' && stmt.name?.name === name && node.kind === 'Block') {
+            return { name: stmt.name.name, type: stmt.returnType?.text, start: stmt.name.start, end: stmt.name.end, scopeNode: node };
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Collects local bindings visible at `offset` (innermost first, without eager expression type inference). */
+  localsAt(doc: Doc, offset: number): LocalBinding[] {
+    const path = pathAt(doc.program, offset);
+    const bindings: LocalBinding[] = [];
+    const seen = new Set<string>();
+
+    const add = (b: LocalBinding): void => {
+      if (!seen.has(b.name)) {
+        seen.add(b.name);
+        bindings.push(b);
+      }
+    };
+
+    for (let i = path.length - 1; i >= 0; i--) {
+      const node = path[i];
+      if (isFnNode(node)) {
+        for (const p of node.params) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(p.pattern, list, node, p.type?.text, false, true);
+          for (const b of list) add(b);
+        }
+      }
+      if (node.kind === 'Catch' && node.param) {
+        const list: LocalBinding[] = [];
+        collectPatternBindings(node.param, list, node, node.paramType?.text ?? 'unknown');
+        for (const b of list) add(b);
+      }
+      if (node.kind === 'For' && node.init?.kind === 'VarDecl') {
+        for (const d of node.init.decls) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(d.id, list, node, d.type?.text, node.init.declKind === 'const');
+          for (const b of list) add(b);
+        }
+      }
+      if ((node.kind === 'ForIn' || node.kind === 'ForOf') && node.left.kind === 'VarDecl') {
+        for (const d of node.left.decls) {
+          const list: LocalBinding[] = [];
+          collectPatternBindings(d.id, list, node, d.type?.text, node.left.declKind === 'const');
+          for (const b of list) add(b);
+        }
+      }
+      if (node.kind === 'Block' || node.kind === 'Program') {
+        for (const stmt of node.body) {
+          if (stmt.start > offset && stmt.kind !== 'FunctionDecl') continue;
+          if (stmt.kind === 'VarDecl') {
+            for (const d of stmt.decls) {
+              if (d.end >= offset) continue;
+              const list: LocalBinding[] = [];
+              collectPatternBindings(d.id, list, node, d.type?.text, stmt.declKind === 'const');
+              for (const b of list) add(b);
+            }
+          } else if (stmt.kind === 'FunctionDecl' && stmt.name?.name && node.kind === 'Block') {
+            add({ name: stmt.name.name, type: stmt.returnType?.text, start: stmt.name.start, end: stmt.name.end, scopeNode: node });
+          }
+        }
+      }
+    }
+    return bindings;
+  }
+
+  /** Infers the TypeScript type of an expression conservatively. */
+  inferExprType(doc: Doc, expr: Expr | undefined, path: readonly Node[]): string | undefined {
+    if (!expr || this.inferDepth >= 12) return undefined;
+    this.inferDepth++;
+    try {
+      return this.inferExprTypeInner(doc, expr, path);
+    } finally {
+      this.inferDepth--;
+    }
+  }
+
+  private inferExprTypeInner(doc: Doc, expr: Expr, path: readonly Node[]): string | undefined {
+    switch (expr.kind) {
+      case 'Literal':
+        if (expr.type === 'number') return 'number';
+        if (expr.type === 'bigint') return 'bigint';
+        if (expr.type === 'string' || expr.type === 'template') return 'string';
+        if (expr.type === 'boolean') return 'boolean';
+        if (expr.type === 'null') return 'null';
+        if (expr.type === 'regex') return 'RegExp';
+        return undefined;
+      case 'AsExpr':
+      case 'SatisfiesExpr':
+      case 'TypeAssertion':
+        return expr.type.text;
+      case 'NonNull': {
+        const inner = this.inferExprType(doc, expr.expr, path);
+        return inner?.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
+      }
+      case 'Await': {
+        const inner = this.inferExprType(doc, expr.arg, path);
+        const m = /^Promise<(.+)>$/.exec(inner ?? '');
+        return m ? m[1] : inner;
+      }
+      case 'New':
+        return expr.callee.kind === 'Ident' ? expr.callee.name : undefined;
+      case 'This': {
+        for (let i = path.length - 1; i >= 0; i--) {
+          const n = path[i];
+          if ((n.kind === 'ClassDecl' || n.kind === 'ClassExpr') && n.name?.name) {
+            return n.name.name;
+          }
+        }
+        return undefined;
+      }
+      case 'Array': {
+        const first = expr.items.find((x): x is Expr => x !== null);
+        const elem = first ? this.inferExprType(doc, first, path) : undefined;
+        return elem ? `${elem}[]` : 'unknown[]';
+      }
+      case 'Ident': {
+        // Control-flow narrowing from enclosing `if (typeof x === '...')` or `if (x instanceof Foo)`
+        const narrowed = this.narrowedType(expr.name, path, expr.start);
+        if (narrowed) return narrowed;
+        const local = this.findLocal(doc, expr.start, expr.name, true, path);
+        if (local?.type) return local.type;
+        const resolved = this.resolveName(doc, expr.name);
+        if (resolved.length > 0) {
+          const sym = resolved[0];
+          if (sym.kind === 'class' || sym.kind === 'interface' || sym.kind === 'enum' || sym.kind === 'typeAlias') {
+            return sym.fqn;
+          }
+          return sym.type;
+        }
+        return undefined;
+      }
+      case 'Member': {
+        if (expr.computed) {
+          const objType = this.inferExprType(doc, expr.object, path);
+          if (objType?.endsWith('[]')) return objType.slice(0, -2);
+          return undefined;
+        }
+        if (expr.property.kind !== 'Ident') return undefined;
+        const objType = this.inferExprType(doc, expr.object, path);
+        if (!objType) return undefined;
+        const owner = this.resolveTypeSym(objType);
+        const member = owner ? this.index.member(owner, expr.property.name) : undefined;
+        return member?.type;
+      }
+      case 'Call': {
+        if (expr.callee.kind === 'Ident') {
+          const syms = this.resolveName(doc, expr.callee.name);
+          if (syms[0]?.type) return syms[0].type;
+        } else if (expr.callee.kind === 'Member' && !expr.callee.computed && expr.callee.property.kind === 'Ident') {
+          const objType = this.inferExprType(doc, expr.callee.object, path);
+          const owner = objType ? this.resolveTypeSym(objType) : undefined;
+          const member = owner ? this.index.member(owner, expr.callee.property.name) : undefined;
+          if (member?.type) return member.type;
+        }
+        return undefined;
+      }
+      case 'Binary':
+        if (['===', '!==', '==', '!=', '<', '<=', '>', '>=', 'in', 'instanceof'].includes(expr.op)) return 'boolean';
+        if (['-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>'].includes(expr.op)) return 'number';
+        if (expr.op === '+') {
+          const lt = this.inferExprType(doc, expr.left, path);
+          const rt = this.inferExprType(doc, expr.right, path);
+          if (lt === 'string' || rt === 'string') return 'string';
+          if (lt === 'number' && rt === 'number') return 'number';
+        }
+        return undefined;
+      case 'Unary':
+        if (expr.op === '!') return 'boolean';
+        if (expr.op === 'typeof') return 'string';
+        if (expr.op === '-' || expr.op === '+' || expr.op === '~') return 'number';
+        return undefined;
+      default:
+        return undefined;
+    }
+  }
+
+  private narrowedType(varName: string, path: readonly Node[], offset: number): string | undefined {
+    for (let i = path.length - 1; i >= 0; i--) {
+      const n = path[i];
+      if (n.kind === 'If' && n.consequent.start <= offset && offset <= n.consequent.end) {
+        const test = n.test;
+        if (test.kind === 'Binary' && (test.op === '===' || test.op === '==')) {
+          if (test.left.kind === 'Unary' && test.left.op === 'typeof' && test.left.operand.kind === 'Ident' && test.left.operand.name === varName && test.right.kind === 'Literal' && test.right.type === 'string') {
+            return test.right.raw.slice(1, -1);
+          }
+        }
+        if (test.kind === 'Binary' && test.op === 'instanceof' && test.left.kind === 'Ident' && test.left.name === varName && test.right.kind === 'Ident') {
+          return test.right.name;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves a type string (like `string`, `User[]`, `Promise<User>`, `User | null`) to its backing `Sym`. */
+  resolveTypeSym(typeName: string): Sym | undefined {
+    const clean = typeName
+      .replace(/\s*\|\s*(?:null|undefined)\b/g, '')
+      .replace(/\b(?:null|undefined)\s*\|\s*/g, '')
+      .trim();
+    if (clean.endsWith('[]')) {
+      return this.index.findType('Array');
+    }
+    const base = clean.replace(/<.*$/, '').trim();
+    const mapped = PRIMITIVE_TO_INTERFACE[base] ?? base;
+    return this.index.findType(mapped);
+  }
+
+  /** Resolves an unqualified identifier in `doc` (file symbols -> imports -> global/stub index). */
+  resolveName(doc: Doc, name: string): Sym[] {
+    // 1. Same-file top-level declarations
+    const localSyms = doc.info.symbols.filter((s) => s.name === name);
+    if (localSyms.length > 0) return localSyms;
+
+    // 2. Imported symbols
+    const imp = doc.info.imports.find((i) => i.local === name);
+    if (imp) {
+      const targetFiles = this.index.resolveModule(doc.info, imp.specifier);
+      for (const file of targetFiles) {
+        if (imp.imported === 'default') {
+          const def = file.symbols.find((s) => s.isDefaultExport);
+          if (def) return [def];
+        } else if (imp.imported === '*') {
+          return file.symbols.filter((s) => s.exported);
+        } else {
+          const found = file.symbols.find((s) => s.name === imp.imported);
+          if (found) return [found];
+        }
+      }
+      // Also check `declare module 'specifier'` namespace symbols (e.g. `node:fs`)
+      const nsFqn = `${imp.specifier}.${imp.imported}`;
+      const nsSyms = this.index.findFqn(nsFqn);
+      if (nsSyms.length > 0) return [...nsSyms];
+      if (!imp.specifier.startsWith('node:')) {
+        const nodeSyms = this.index.findFqn(`node:${imp.specifier}.${imp.imported}`);
+        if (nodeSyms.length > 0) return [...nodeSyms];
+      }
+    }
+
+    // 3. Global declarations (from `.d.ts` stubs or global scripts)
+    const globals = this.index.findShort(name).filter((s) => !s.container && this.index.files.get(s.uri)?.isDts);
+    if (globals.length > 0) return globals;
+
+    return [];
+  }
+
+  /** Resolves the symbol or local binding under `offset`. */
+  resolve(doc: Doc, offset: number): Resolved | undefined {
+    const path = pathAt(doc.program, offset);
+    const leaf = path[path.length - 1];
+    if (!leaf) return undefined;
+
+    // Import specifier string click -> module target
+    for (const imp of doc.info.imports) {
+      if (imp.specifierStart <= offset && offset <= imp.specifierEnd) {
+        const files = this.index.resolveModule(doc.info, imp.specifier);
+        const syms = files[0]?.symbols.slice(0, 1) ?? [];
+        return { syms, moduleSpec: imp.specifier, range: { start: imp.specifierStart, end: imp.specifierEnd } };
+      }
+    }
+
+    if (leaf.kind !== 'Ident' && leaf.kind !== 'PrivateIdent') return undefined;
+    const parent = path[path.length - 2];
+
+    // Member access: `obj.prop`
+    if (parent?.kind === 'Member' && !parent.computed && parent.property === leaf) {
+      const objType = this.inferExprType(doc, parent.object, path);
+      if (objType) {
+        const owner = this.resolveTypeSym(objType);
+        if (owner) {
+          const member = this.index.member(owner, leaf.name);
+          if (member) {
+            return { syms: [member], range: { start: leaf.start, end: leaf.end } };
+          }
+        }
+      }
+      // Namespace import member: `fs.readFileSync`
+      if (parent.object.kind === 'Ident') {
+        const nsName = parent.object.name;
+        const imp = doc.info.imports.find((i) => i.local === nsName && i.imported === '*');
+        if (imp) {
+          const targetFiles = this.index.resolveModule(doc.info, imp.specifier);
+          for (const f of targetFiles) {
+            const sym = f.symbols.find((s) => s.name === leaf.name);
+            if (sym) return { syms: [sym], range: { start: leaf.start, end: leaf.end } };
+          }
+          const nsSyms = this.index.findFqn(`${imp.specifier}.${leaf.name}`);
+          if (nsSyms.length > 0) return { syms: [...nsSyms], range: { start: leaf.start, end: leaf.end } };
+        }
+      }
+      return undefined;
+    }
+
+    // Declaration name itself
+    for (const sym of doc.info.symbols) {
+      if (sym.nameStart <= offset && offset <= sym.nameEnd) {
+        return { syms: [sym], range: { start: sym.nameStart, end: sym.nameEnd } };
+      }
+      for (const m of sym.members ?? []) {
+        if (m.nameStart <= offset && offset <= m.nameEnd) {
+          return { syms: [m], range: { start: m.nameStart, end: m.nameEnd } };
+        }
+      }
+    }
+
+    // Local binding (unless in type position)
+    if (parent?.kind !== 'TypeNode') {
+      const local = this.findLocal(doc, offset, leaf.name, false, path);
+      if (local) {
+        return { syms: [], local, range: { start: leaf.start, end: leaf.end } };
+      }
+    }
+
+    // Top-level, imported, or global symbol
+    const syms = this.resolveName(doc, leaf.name);
+    if (syms.length > 0) {
+      return { syms, range: { start: leaf.start, end: leaf.end } };
+    }
+
+    return undefined;
+  }
+
+  /** Visual Studio Quick Info hover for the symbol or literal at `offset`. */
+  hover(doc: Doc, offset: number): HoverInfo | undefined {
+    const resolved = this.resolve(doc, offset);
+    if (resolved) {
+      if (resolved.syms.length > 0) {
+        const sym = resolved.syms[0];
+        let summary = sym.summary;
+        let notes = sym.notes;
+        // Inherited docstring fallback for overriding methods
+        if (!summary && sym.kind === 'method' && sym.container) {
+          const baseMethod = this.overrideTarget(sym);
+          if (baseMethod) {
+            summary = baseMethod.summary;
+            notes = baseMethod.notes;
+          }
+        }
+        return {
+          signature: formatSignature(sym),
+          summary,
+          notes,
+          deprecated: sym.deprecated,
+          docsUrl: docsPage(sym),
+          range: resolved.range,
+        };
+      }
+      if (resolved.local) {
+        const l = resolved.local;
+        const prefix = l.isParam ? '(parameter)' : l.isConst ? 'const' : 'let';
+        return {
+          signature: `${prefix} ${l.name}${l.type ? `: ${l.type}` : ''}`,
+          range: resolved.range,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /** Finds the base class/interface method that `sym` overrides or implements. */
+  overrideTarget(sym: Sym): Sym | undefined {
+    if (sym.kind !== 'method' || !sym.container) return undefined;
+    const owner = this.index.findFqn(sym.container)[0];
+    if (!owner?.bases?.length) return undefined;
+    for (const baseName of owner.bases) {
+      const base = this.index.findType(baseName);
+      if (base) {
+        const m = this.index.member(base, sym.name);
+        if (m && m.fqn !== sym.fqn) return m;
+      }
+    }
+    return undefined;
+  }
+
+  /** Completions at `offset`: member completions, locals, imports, globals, keywords, auto-imports. */
+  complete(doc: Doc, offset: number): CompletionItemInfo[] {
+    const path = pathAt(doc.program, offset);
+    const items: CompletionItemInfo[] = [];
+    const seen = new Set<string>();
+
+    // Check member access completion: `obj.` or `obj.pr`
+    let memberNode: MemberExpr | undefined;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const n = path[i];
+      if (n.kind === 'Member' && !n.computed && offset >= n.dotEnd) {
+        memberNode = n;
+        break;
+      }
+    }
+
+    if (memberNode) {
+      const objType = this.inferExprType(doc, memberNode.object, path);
+      if (objType) {
+        const owner = this.resolveTypeSym(objType);
+        if (owner) {
+          for (const m of this.index.membersOf(owner)) {
+            if (seen.has(m.name)) continue;
+            seen.add(m.name);
+            items.push({
+              label: m.name,
+              kind: m.kind,
+              detail: m.type,
+              sym: m,
+              deprecated: m.deprecated,
+            });
+          }
+        }
+      }
+      // Namespace import completion: `fs.`
+      if (memberNode.object.kind === 'Ident') {
+        const objName = memberNode.object.name;
+        const imp = doc.info.imports.find((i) => i.local === objName && i.imported === '*');
+        if (imp) {
+          for (const f of this.index.resolveModule(doc.info, imp.specifier)) {
+            for (const s of f.symbols) {
+              if (!s.exported || seen.has(s.name)) continue;
+              seen.add(s.name);
+              items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+            }
+          }
+          // `declare module 'node:...'`
+          for (const s of this.index.allTopLevel()) {
+            if ((s.fqn.startsWith(`${imp.specifier}.`) || s.fqn.startsWith(`node:${imp.specifier}.`)) && !seen.has(s.name)) {
+              seen.add(s.name);
+              items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+            }
+          }
+        }
+      }
+      return items;
+    }
+
+    // Locals
+    for (const l of this.localsAt(doc, offset)) {
+      if (seen.has(l.name)) continue;
+      seen.add(l.name);
+      items.push({ label: l.name, kind: l.isConst ? 'constant' : 'variable', detail: l.type });
+    }
+
+    // Same-file symbols
+    for (const s of doc.info.symbols) {
+      if (seen.has(s.name)) continue;
+      seen.add(s.name);
+      items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+    }
+
+    // Imported names
+    for (const imp of doc.info.imports) {
+      if (seen.has(imp.local)) continue;
+      seen.add(imp.local);
+      const resolved = this.resolveName(doc, imp.local)[0];
+      items.push({ label: imp.local, kind: resolved?.kind ?? 'variable', detail: resolved?.type ?? imp.specifier, sym: resolved });
+    }
+
+    // Prefix typed before caret so workspace auto-import completion stays O(1) via first-char buckets
+    let pStart = offset;
+    while (pStart > 0 && /[\w$]/.test(doc.src[pStart - 1])) pStart--;
+    const prefix = doc.src.slice(pStart, offset).toLowerCase();
+    const firstChar = prefix[0];
+
+    // Global `.d.ts` stubs (bucketed by first char)
+    for (const s of this.index.globalCandidates(firstChar)) {
+      if (seen.has(s.name)) continue;
+      if (prefix && !s.name.toLowerCase().startsWith(prefix)) continue;
+      seen.add(s.name);
+      items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+    }
+
+    // Exported workspace auto-import candidates (bucketed by first char, capped at 50)
+    let autoImportCount = 0;
+    const MAX_AUTO_IMPORTS = 50;
+    for (const s of this.index.exportCandidates(firstChar)) {
+      if (autoImportCount >= MAX_AUTO_IMPORTS) break;
+      if (s.uri === doc.uri || seen.has(s.name)) continue;
+      if (prefix && !s.name.toLowerCase().startsWith(prefix)) continue;
+      const targetFile = this.index.files.get(s.uri);
+      if (!targetFile) continue;
+      seen.add(s.name);
+      autoImportCount++;
+      const spec = relativeImportSpecifier(doc.info.relPath, targetFile.relPath);
+      items.push({
+        label: s.name,
+        kind: s.kind,
+        detail: `Auto-import from '${spec}'`,
+        sym: s,
+        deprecated: s.deprecated,
+        autoImport: {
+          specifier: spec,
+          name: s.name,
+          isDefault: s.isDefaultExport,
+        },
+      });
+    }
+
+    // Keywords
+    for (const kw of KEYWORDS) {
+      if (!seen.has(kw)) {
+        seen.add(kw);
+        items.push({ label: kw, kind: 'keyword' });
+      }
+    }
+
+    return items;
+  }
+
+  /** Signature help inside a function/method/constructor call. */
+  signatureHelp(doc: Doc, offset: number): SignatureHelpInfo | undefined {
+    const path = pathAt(doc.program, offset);
+    let call: CallExpr | undefined;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const n = path[i];
+      if (n.kind === 'Call' && offset >= n.argsStart && offset <= n.end) {
+        call = n;
+        break;
+      }
+    }
+    if (!call) return undefined;
+
+    let sym: Sym | undefined;
+    if (call.callee.kind === 'Ident') {
+      sym = this.resolveName(doc, call.callee.name)[0];
+    } else if (call.callee.kind === 'Member' && !call.callee.computed && call.callee.property.kind === 'Ident') {
+      const objType = this.inferExprType(doc, call.callee.object, path);
+      const owner = objType ? this.resolveTypeSym(objType) : undefined;
+      sym = owner ? this.index.member(owner, call.callee.property.name) : undefined;
+    }
+    if (!sym?.params) return undefined;
+
+    let activeParam = 0;
+    for (const arg of call.args) {
+      if (offset > arg.end) activeParam++;
+    }
+    if (activeParam >= sym.params.length && sym.params.length > 0) {
+      const last = sym.params[sym.params.length - 1];
+      activeParam = last.rest ? sym.params.length - 1 : sym.params.length - 1;
+    }
+
+    return {
+      label: formatSignature(sym),
+      params: sym.params.map((p) => ({
+        label: `${p.rest ? '...' : ''}${p.name}${p.optional ? '?' : ''}${p.type ? `: ${p.type}` : ''}`,
+        doc: sym?.notes?.params[p.name],
+      })),
+      activeParam,
+      summary: sym.summary,
+    };
+  }
+
+  /** Finds references in the current document (for single-file rename and cross-file references). */
+  referencesInDoc(doc: Doc, targetName: string, scopeNode?: Node): { uri: string; start: number; end: number }[] {
+    const out: { uri: string; start: number; end: number }[] = [];
+    const root = scopeNode ?? doc.program;
+    walk(root, (node) => {
+      if (node.kind === 'Ident' && node.name === targetName) {
+        out.push({ uri: doc.uri, start: node.start, end: node.end });
+      }
+    });
+    return out;
+  }
+
+  /** Document highlights with read/write classification. */
+  highlights(doc: Doc, offset: number): HighlightInfo[] {
+    const resolved = this.resolve(doc, offset);
+    const name = resolved?.local?.name ?? resolved?.syms[0]?.name;
+    if (!name) return [];
+    const root = resolved?.local?.scopeNode ?? doc.program;
+    const writes = new Set<number>();
+    walk(root, (node) => {
+      if (node.kind === 'Assign' && node.left.kind === 'Ident' && node.left.name === name) {
+        writes.add(node.left.start);
+      } else if (node.kind === 'Update' && node.operand.kind === 'Ident' && node.operand.name === name) {
+        writes.add(node.operand.start);
+      } else if (node.kind === 'VarDeclarator' && node.id.kind === 'Ident' && node.id.name === name) {
+        writes.add(node.id.start);
+      } else if (node.kind === 'Param' && node.pattern.kind === 'Ident' && node.pattern.name === name) {
+        writes.add(node.pattern.start);
+      }
+    });
+    const out: HighlightInfo[] = [];
+    walk(root, (node) => {
+      if (node.kind === 'Ident' && node.name === name) {
+        out.push({ start: node.start, end: node.end, write: writes.has(node.start) || undefined });
+      }
+    });
+    return out;
+  }
+
+  /** Direct and transitive supertypes (classes & interfaces) of `sym`. */
+  supertypesOf(sym: Sym): Sym[] {
+    const seen = new Set<string>([sym.fqn]);
+    const out: Sym[] = [];
+    const queue: Sym[] = [sym];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const baseName of cur.bases ?? []) {
+        const base = this.index.findType(baseName);
+        if (base && !seen.has(base.fqn)) {
+          seen.add(base.fqn);
+          out.push(base);
+          queue.push(base);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Outgoing calls made from within `sym`'s body. */
+  outgoingCalls(doc: Doc, sym: Sym): CallSiteInfo[] {
+    const out: CallSiteInfo[] = [];
+    walk(doc.program, (node) => {
+      if (node.end < sym.start || node.start > sym.end) return false;
+      if (node.kind === 'Call' && node.start >= sym.start && node.end <= sym.end) {
+        const targetOffset = node.callee.kind === 'Member' ? node.callee.property.start : node.callee.start;
+        const resolved = this.resolve(doc, targetOffset);
+        const callee = resolved?.syms[0];
+        if (callee && callee.fqn !== sym.fqn) {
+          out.push({ callee, span: { start: node.callee.start, end: node.callee.end } });
+        }
+      }
+    });
+    return out;
+  }
+
+  /** Incoming call sites in `doc` that call `targetSym`. */
+  incomingCalls(doc: Doc, targetSym: Sym): IncomingCallInfo[] {
+    const out: IncomingCallInfo[] = [];
+    const enclosingAt = (offset: number): Sym | undefined => {
+      for (const s of doc.info.symbols) {
+        if (s.start <= offset && offset <= s.end) {
+          for (const m of s.members ?? []) {
+            if (m.start <= offset && offset <= m.end) return m;
+          }
+          return s;
+        }
+      }
+      return undefined;
+    };
+    walk(doc.program, (node) => {
+      if (node.kind !== 'Call') return;
+      const ident = node.callee.kind === 'Ident'
+        ? node.callee
+        : node.callee.kind === 'Member' && !node.callee.computed && node.callee.property.kind === 'Ident'
+          ? node.callee.property
+          : undefined;
+      if (!ident || ident.name !== targetSym.name) return;
+      const resolved = this.resolve(doc, ident.start);
+      if (resolved?.syms.some((s) => s.fqn === targetSym.fqn)) {
+        out.push({ caller: enclosingAt(node.start), span: { start: ident.start, end: ident.end } });
+      }
+    });
+    return out;
+  }
+
+  /** Semantic tokens for a document (or optional range). */
+  semanticTokens(doc: Doc, range?: Span): SemanticTokenInfo[] {
+    const tokens: SemanticTokenInfo[] = [];
+    const push = (start: number, length: number, type: typeof TOKEN_TYPES[number], modifiers: (typeof TOKEN_MODIFIERS[number])[] = []): void => {
+      if (length <= 0) return;
+      if (range && (start + length < range.start || start > range.end)) return;
+      tokens.push({ start, length, type, modifiers });
+    };
+
+    for (const sym of doc.info.symbols) {
+      const mods: (typeof TOKEN_MODIFIERS[number])[] = ['declaration'];
+      if (sym.modifiers?.includes('readonly') || sym.kind === 'constant') mods.push('readonly');
+      if (sym.modifiers?.includes('static')) mods.push('static');
+      if (sym.async) mods.push('async');
+      if (sym.deprecated) mods.push('deprecated');
+      const kindMap: Partial<Record<SymKind, typeof TOKEN_TYPES[number]>> = {
+        class: 'class',
+        interface: 'interface',
+        typeAlias: 'type',
+        enum: 'enum',
+        enumMember: 'enumMember',
+        namespace: 'namespace',
+        function: 'function',
+        method: 'method',
+        property: 'property',
+        constant: 'variable',
+        variable: 'variable',
+      };
+      const t = kindMap[sym.kind];
+      if (t) push(sym.nameStart, sym.nameEnd - sym.nameStart, t, mods);
+      for (const m of sym.members ?? []) {
+        const mMods: (typeof TOKEN_MODIFIERS[number])[] = ['declaration'];
+        if (m.modifiers?.includes('readonly')) mMods.push('readonly');
+        if (m.modifiers?.includes('static')) mMods.push('static');
+        if (m.async) mMods.push('async');
+        if (m.deprecated) mMods.push('deprecated');
+        const mt = kindMap[m.kind];
+        if (mt) push(m.nameStart, m.nameEnd - m.nameStart, mt, mMods);
+      }
+    }
+
+    tokens.sort((a, b) => a.start - b.start);
+    return tokens;
+  }
+
+  /** Inlay hints: parameter names at call sites, inferred variable types, inferred return types. */
+  inlayHints(doc: Doc, opts: InlayHintOptions): InlayHintInfo[] {
+    const hints: InlayHintInfo[] = [];
+    walk(doc.program, (node) => {
+      if (opts.parameterNames !== 'none' && node.kind === 'Call' && node.args.length > 0) {
+        let sym: Sym | undefined;
+        if (node.callee.kind === 'Ident') {
+          sym = this.resolveName(doc, node.callee.name)[0];
+        } else if (node.callee.kind === 'Member' && !node.callee.computed && node.callee.property.kind === 'Ident') {
+          const propName = node.callee.property.name;
+          const objType = this.inferExprType(doc, node.callee.object, pathAt(doc.program, node.start));
+          const owner = objType ? this.resolveTypeSym(objType) : undefined;
+          sym = owner ? this.index.member(owner, propName) : undefined;
+        }
+        if (sym?.params?.length) {
+          for (let i = 0; i < node.args.length && i < sym.params.length; i++) {
+            const arg = node.args[i];
+            const param = sym.params[i];
+            if (!param.name || param.name === '{...}' || arg.kind === 'Spread') continue;
+            if (arg.kind === 'Ident' && arg.name === param.name) continue;
+            if (opts.parameterNames === 'literals' && arg.kind !== 'Literal') continue;
+            hints.push({
+              offset: arg.start,
+              label: `${param.name}:`,
+              kind: 'parameter',
+              paddingRight: true,
+            });
+          }
+        }
+      }
+      if (opts.variableTypes && node.kind === 'VarDeclarator' && !node.type && node.id.kind === 'Ident' && node.init) {
+        const inferred = this.inferExprType(doc, node.init, pathAt(doc.program, node.start));
+        if (inferred) {
+          hints.push({
+            offset: node.id.end,
+            label: `: ${inferred}`,
+            kind: 'type',
+            edit: doc.isTs ? { start: node.id.end, end: node.id.end, text: `: ${inferred}` } : undefined,
+          });
+        }
+      }
+      if (opts.returnTypes && (node.kind === 'FunctionDecl' || node.kind === 'MethodDef') && !node.returnType && node.body) {
+        const retTypes = new Set<string>();
+        walk(node.body, (inner) => {
+          if (inner !== node.body && isFnNode(inner)) return false;
+          if (inner.kind === 'Return' && inner.arg) {
+            const t = this.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+            if (t) retTypes.add(t);
+          }
+        });
+        if (retTypes.size > 0) {
+          const union = [...retTypes].join(' | ');
+          const finalType = node.async ? `Promise<${union}>` : union;
+          const insertAt = node.body.start;
+          // Place right before `{` (after `)`)
+          let parenEnd = insertAt;
+          while (parenEnd > node.start && doc.src[parenEnd - 1] !== ')') parenEnd--;
+          if (parenEnd > node.start) {
+            hints.push({
+              offset: parenEnd,
+              label: `: ${finalType}`,
+              kind: 'type',
+              edit: doc.isTs ? { start: parenEnd, end: parenEnd, text: `: ${finalType}` } : undefined,
+            });
+          }
+        }
+      }
+    });
+    return hints;
+  }
+
+  /** Fuzzy workspace symbol search (`GrSe` matches `GreeterService`). */
+  workspaceSymbols(query: string, limit = 100): Sym[] {
+    const q = query.trim().toLowerCase();
+    const out: Sym[] = [];
+    for (const file of this.index.files.values()) {
+      if (file.isDts) continue;
+      for (const sym of file.symbols) {
+        if (!q || fuzzyMatch(sym.name.toLowerCase(), q) || fuzzyMatch(sym.fqn.toLowerCase(), q)) {
+          out.push(sym);
+          if (out.length >= limit) return out;
+        }
+        for (const m of sym.members ?? []) {
+          if (!q || fuzzyMatch(m.name.toLowerCase(), q) || fuzzyMatch(m.fqn.toLowerCase(), q)) {
+            out.push(m);
+            if (out.length >= limit) return out;
+          }
+        }
+      }
+    }
+    return out;
+  }
+}
+
+export function fuzzyMatch(target: string, query: string): boolean {
+  let ti = 0;
+  for (let qi = 0; qi < query.length; qi++) {
+    const idx = target.indexOf(query[qi], ti);
+    if (idx === -1) return false;
+    ti = idx + 1;
+  }
+  return true;
+}
+
+export function relativeImportSpecifier(fromRelPath: string, toRelPath: string): string {
+  const fromParts = fromRelPath.replace(/\\/g, '/').split('/').slice(0, -1);
+  const toClean = toRelPath.replace(/\\/g, '/').replace(/\.d\.[cm]?ts$/i, '').replace(/\.[cm]?[jt]sx?$/i, '').replace(/\/index$/i, '');
+  const toParts = toClean.split('/');
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+    common++;
+  }
+  const ups = fromParts.length - common;
+  const rel = [...Array(ups).fill('..'), ...toParts.slice(common)].join('/');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
