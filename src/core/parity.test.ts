@@ -125,6 +125,51 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(items).toContain('@/models/user');
   });
 
+  it('hovers built-in constants, object-literal constants, local constants, switch-case constants, namespaces, and this', () => {
+    const index = new Index();
+    const esSrc = readFileSync(join(__dirname, '..', '..', 'stubs', 'es.d.ts'), 'utf8');
+    index.set(openDoc('file:///stubs/es.d.ts', esSrc, 'es.d.ts', '').info);
+
+    const src = [
+      `export const CONFIG = { HOST: 'localhost', PORT: 3000 } as const;`,
+      `const limit = Number.MAX_SAFE_INTEGER;`,
+      `const iter = Symbol.iterator;`,
+      `const pi = Math.PI;`,
+      `const fmt = Intl.DateTimeFormat;`,
+      `class Box {`,
+      `  run(mode: number) {`,
+      `    const localCfg = { retries: 3 };`,
+      `    switch (mode) {`,
+      `      case 1:`,
+      `        const step = -1;`,
+      `        return this && CONFIG.PORT + localCfg.retries + step + limit + pi;`,
+      `    }`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/consts.ts', src, 'src/consts.ts', 'src/consts');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const hoverAt = (needle: string, occurrence = 0) => {
+      let idx = -1;
+      for (let i = 0; i <= occurrence; i++) idx = src.indexOf(needle, idx + 1);
+      return service.hover(doc, idx + 1);
+    };
+
+    expect(hoverAt('MAX_SAFE_INTEGER')?.signature).toContain('MAX_SAFE_INTEGER: number');
+    expect(hoverAt('MAX_SAFE_INTEGER')?.summary).toContain('largest exact integer');
+    expect(hoverAt('iterator')?.signature).toContain('iterator: symbol');
+    expect(hoverAt('PI')?.signature).toContain('PI: number');
+    expect(hoverAt('DateTimeFormat')?.signature).toContain('DateTimeFormat');
+    expect(hoverAt('PORT', 0)?.signature).toContain('PORT: number');
+    expect(hoverAt('PORT', 1)?.signature).toContain('PORT: number');
+    expect(hoverAt('retries', 1)?.signature).toBe('const retries: number');
+    expect(hoverAt('step', 1)?.signature).toBe('const step: number');
+    expect(hoverAt('limit', 0)?.signature).toBe('const limit: number');
+    expect(hoverAt('this')?.signature).toBe('this: Box');
+  });
+
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
     const stubsDir = join(__dirname, '..', '..', 'stubs');
     for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {

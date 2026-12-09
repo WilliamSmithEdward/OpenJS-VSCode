@@ -825,16 +825,18 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           if (showImpl && (sym.kind === 'class' || sym.kind === 'interface')) {
             lenses.push(new CountLens(r, document, 'implementations', sym));
           }
-          for (const m of sym.members ?? []) {
-            if (m.nameEnd <= m.nameStart) continue;
-            const mr = rangeOf(doc, { start: m.nameStart, end: m.nameEnd });
-            if (showRefs && (m.kind === 'method' || m.kind === 'property')) {
-              lenses.push(new CountLens(mr, document, 'references', m));
-            }
-            if (m.kind === 'method' && showOver) {
-              const base = service.overrideTarget(m);
-              if (base) {
-                lenses.push(new CountLens(mr, document, 'overrides', m));
+          if (sym.kind === 'class' || sym.kind === 'interface') {
+            for (const m of sym.members ?? []) {
+              if (m.nameEnd <= m.nameStart) continue;
+              const mr = rangeOf(doc, { start: m.nameStart, end: m.nameEnd });
+              if (showRefs && (m.kind === 'method' || m.kind === 'property')) {
+                lenses.push(new CountLens(mr, document, 'references', m));
+              }
+              if (m.kind === 'method' && showOver) {
+                const base = service.overrideTarget(m);
+                if (base) {
+                  lenses.push(new CountLens(mr, document, 'overrides', m));
+                }
               }
             }
           }
