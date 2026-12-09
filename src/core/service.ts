@@ -930,7 +930,7 @@ export class Service {
     const items: CompletionItemInfo[] = [];
     const seen = new Set<string>();
 
-    // Import specifier completion for configured `tsconfig.json` / `jsconfig.json` `paths` aliases
+    // Import specifier completion: `tsconfig.json` `paths` aliases, relative workspace modules, and `node:*` built-ins
     const lineStart = doc.src.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
     const lineBefore = doc.src.slice(lineStart, offset);
     const importSpecMatch = /(?:from\s+|import\s*\(?\s*)['"]([^'"]*)$/.exec(lineBefore);
@@ -962,7 +962,56 @@ export class Service {
           }
         }
       }
+      if (!typed || typed.startsWith('.')) {
+        for (const file of this.index.files.values()) {
+          if (file.isDts || file.uri === doc.uri || !file.relPath) continue;
+          const relSpec = relativeImportSpecifier(doc.info.relPath, file.relPath);
+          if (typed && !relSpec.startsWith(typed)) continue;
+          if (seen.has(relSpec)) continue;
+          seen.add(relSpec);
+          items.push({ label: relSpec, kind: 'module', detail: file.relPath });
+        }
+      }
+      if (!typed || 'node:'.startsWith(typed) || typed.startsWith('node:')) {
+        for (const mod of [
+          'node:assert', 'node:buffer', 'node:child_process', 'node:crypto', 'node:events',
+          'node:fs', 'node:fs/promises', 'node:http', 'node:https', 'node:os',
+          'node:path', 'node:stream', 'node:test', 'node:timers/promises', 'node:url', 'node:util',
+        ]) {
+          if (typed && !mod.startsWith(typed)) continue;
+          if (seen.has(mod)) continue;
+          seen.add(mod);
+          items.push({ label: mod, kind: 'module', detail: 'Node.js built-in module' });
+        }
+      }
       if (items.length > 0) return items;
+    }
+
+    // Named import/re-export completion: `import { | } from './mod'`
+    const lineEndIdx = doc.src.indexOf('\n', offset);
+    const fullLine = doc.src.slice(lineStart, lineEndIdx >= 0 ? lineEndIdx : doc.src.length);
+    const col = offset - lineStart;
+    const namedImportMatch = /^\s*(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/.exec(fullLine);
+    if (namedImportMatch) {
+      const braceOpen = fullLine.indexOf('{');
+      const braceClose = fullLine.indexOf('}', braceOpen + 1);
+      if (col > braceOpen && col <= braceClose) {
+        const spec = namedImportMatch[2];
+        for (const f of this.index.resolveModule(doc.info, spec)) {
+          for (const s of f.symbols) {
+            if (!s.exported || seen.has(s.name)) continue;
+            seen.add(s.name);
+            items.push({ label: s.name, kind: s.kind, detail: s.type ?? f.relPath, sym: s, deprecated: s.deprecated });
+          }
+        }
+        for (const s of this.index.allTopLevel()) {
+          if ((s.fqn.startsWith(`${spec}.`) || s.fqn.startsWith(`node:${spec}.`)) && !seen.has(s.name)) {
+            seen.add(s.name);
+            items.push({ label: s.name, kind: s.kind, detail: s.type ?? spec, sym: s, deprecated: s.deprecated });
+          }
+        }
+        if (items.length > 0) return items;
+      }
     }
 
     // Check member access completion: `obj.` or `obj.pr`

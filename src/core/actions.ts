@@ -113,6 +113,17 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
         });
       }
     }
+    if (p.code === 'unreachable') {
+      const lineStartDel = doc.src.lastIndexOf('\n', p.start) + 1;
+      const lineEndDel = doc.src.indexOf('\n', p.end);
+      const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : p.end;
+      out.push({
+        title: 'Remove unreachable code',
+        kind: 'quickfix',
+        edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+        isPreferred: true,
+      });
+    }
     // Ignore diagnostic on line
     const lineStart = doc.src.lastIndexOf('\n', p.start) + 1;
     const indent = /^\s*/.exec(doc.src.slice(lineStart))?.[0] ?? '';
@@ -186,6 +197,36 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       kind: 'refactor',
       edits: [{ start: lineStart, end: lineStart, text: block }],
     });
+  }
+
+  // 3b. Refactor: Add explicit return type annotation in TypeScript files
+  const fnOrMethod = [...path].reverse().find(
+    (n): n is FunctionDecl | MethodDef => (n.kind === 'FunctionDecl' || n.kind === 'MethodDef') && !n.returnType && Boolean(n.body),
+  );
+  if (doc.isTs && fnOrMethod && fnOrMethod.body && range.start <= fnOrMethod.body.start) {
+    const retTypes = new Set<string>();
+    walk(fnOrMethod.body, (inner) => {
+      if (inner !== fnOrMethod.body && (inner.kind === 'FunctionDecl' || inner.kind === 'FunctionExpr' || inner.kind === 'ArrowFunction' || inner.kind === 'MethodDef')) {
+        return false;
+      }
+      if (inner.kind === 'Return' && inner.arg) {
+        const t = service.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+        if (t) retTypes.add(t);
+      }
+    });
+    if (retTypes.size > 0) {
+      const union = [...retTypes].join(' | ');
+      const finalType = fnOrMethod.async ? `Promise<${union}>` : union;
+      let parenEnd = fnOrMethod.body.start;
+      while (parenEnd > fnOrMethod.start && doc.src[parenEnd - 1] !== ')') parenEnd--;
+      if (parenEnd > fnOrMethod.start) {
+        out.push({
+          title: `Add explicit return type ': ${finalType}'`,
+          kind: 'refactor',
+          edits: [{ start: parenEnd, end: parenEnd, text: `: ${finalType}` }],
+        });
+      }
+    }
   }
 
   // 4. Refactor: Generate constructor from class fields

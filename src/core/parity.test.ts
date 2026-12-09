@@ -5,6 +5,7 @@ import { codeActions } from './actions';
 import { check } from './checks';
 import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
+import { folds, importLinks } from './ranges';
 import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { parseTapOutput, starterTestSource } from './testrunner';
@@ -223,6 +224,42 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const plusOff = src.indexOf(`'Hello, ' + target`) + 10;
     const tplActions = codeActions(doc, { start: plusOff, end: plusOff }, [], service);
     expect(tplActions.some((a) => a.title === 'Convert to template literal' && a.edits[0]?.text === '`Hello, ${target}!`')).toBe(true);
+  });
+
+  it('completes relative/node/named imports, links re-exports/dynamic imports, folds JSX/templates, detects duplicate-case, and offers return-type/unreachable actions', () => {
+    const index = new Index();
+    index.set(openDoc('file:///src/utils/math.ts', 'export function add(a: number, b: number) { return a + b; }\nexport const PI = 3.14;', 'src/utils/math.ts', 'src/utils/math').info);
+    const service = new Service(index);
+
+    const relDoc = openDoc('file:///src/app.ts', `import { } from './`, 'src/app.ts', 'src/app');
+    expect(service.complete(relDoc, relDoc.src.length).map((c) => c.label)).toContain('./utils/math');
+
+    const nodeDoc = openDoc('file:///src/node_app.ts', `import fs from 'node:f`, 'src/node_app.ts', 'src/node_app');
+    expect(service.complete(nodeDoc, nodeDoc.src.length).map((c) => c.label)).toContain('node:fs');
+
+    const namedDoc = openDoc('file:///src/named.ts', `import {  } from './utils/math';`, 'src/named.ts', 'src/named');
+    const namedLabels = service.complete(namedDoc, namedDoc.src.indexOf('{ ') + 2).map((c) => c.label);
+    expect(namedLabels).toContain('add');
+    expect(namedLabels).toContain('PI');
+
+    const linkDoc = openDoc('file:///src/reexp.ts', `export { add } from './utils/math';\nconst lazy = import('./utils/math');\nconst sql = \`SELECT\n  *\`;`, 'src/reexp.ts', 'src/reexp');
+    expect(importLinks(linkDoc).map((l) => l.specifier)).toEqual(['./utils/math', './utils/math']);
+    expect(folds(linkDoc).length).toBeGreaterThanOrEqual(1);
+
+    const checkSrc = `function pick(x: number) {\n  switch (x) {\n    case 1:\n      return 'a';\n      const dead = 2;\n    case 1:\n      return 'b';\n  }\n}\n`;
+    const checkDoc = openDoc('file:///src/check.ts', checkSrc, 'src/check.ts', 'src/check');
+    index.set(checkDoc.info);
+    const probs = check(checkDoc, service);
+    expect(probs.some((p) => p.code === 'duplicate-case')).toBe(true);
+    expect(probs.some((p) => p.code === 'unreachable')).toBe(true);
+
+    const deadOff = checkSrc.indexOf('const dead');
+    const deadActions = codeActions(checkDoc, { start: deadOff, end: deadOff + 5 }, probs, service);
+    expect(deadActions.some((a) => a.title === 'Remove unreachable code')).toBe(true);
+
+    const fnOff = checkSrc.indexOf('pick');
+    const retActions = codeActions(checkDoc, { start: fnOff, end: fnOff + 4 }, probs, service);
+    expect(retActions.some((a) => a.title === "Add explicit return type ': string'")).toBe(true);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

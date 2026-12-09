@@ -63,14 +63,17 @@ export function registerPkgJson(): vscode.Disposable[] {
         if (!folder) return [];
         const text = document.getText();
         const links: vscode.DocumentLink[] = [];
-        const pathRe = /"(main|module|types|typings|icon|browser|svelte|source)"\s*:\s*"([^"]+)"/g;
+        const pathRe = /"(?:main|module|types|typings|icon|browser|svelte|source|default|import|require|node)"\s*:\s*"([^"]+)"|:\s*"(\.\/[^"]+)"/g;
+        const seen = new Set<number>();
         let m: RegExpExecArray | null;
         while ((m = pathRe.exec(text)) !== null) {
-          const rel = m[2];
-          if (/^https?:\/\//i.test(rel)) continue;
+          const rel = m[1] ?? m[2];
+          if (!rel || /^https?:\/\//i.test(rel) || rel.includes('*')) continue;
           const full = join(folder.uri.fsPath, rel);
           if (!existsSync(full)) continue;
           const valOffset = m.index + m[0].lastIndexOf(rel);
+          if (seen.has(valOffset)) continue;
+          seen.add(valOffset);
           const range = new vscode.Range(document.positionAt(valOffset), document.positionAt(valOffset + rel.length));
           links.push(new vscode.DocumentLink(range, vscode.Uri.file(full)));
         }
