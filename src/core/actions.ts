@@ -3,7 +3,7 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type ClassDecl, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
 import type { Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
@@ -278,6 +278,66 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
           });
         }
       }
+    }
+  }
+
+  // 4d. Refactor: Convert `var` to `const` or `let`
+  const legacyVar = [...path].reverse().find((n): n is VarDecl => n.kind === 'VarDecl' && n.declKind === 'var');
+  if (legacyVar && doc.src.slice(legacyVar.start, legacyVar.start + 3) === 'var') {
+    const names = new Set<string>();
+    for (const d of legacyVar.decls) {
+      if (d.id.kind === 'Ident' && d.id.name) names.add(d.id.name);
+    }
+    const scope = [...path].reverse().find((n) => n.kind === 'Block' || n.kind === 'Program');
+    let reassigned = legacyVar.decls.some((d) => !d.init);
+    if (!reassigned && scope && names.size > 0) {
+      walk(scope, (n) => {
+        if (n.kind === 'Assign' && n.left.kind === 'Ident' && names.has(n.left.name)) reassigned = true;
+        if (n.kind === 'Update' && n.operand.kind === 'Ident' && names.has(n.operand.name)) reassigned = true;
+      });
+    }
+    const target = reassigned ? 'let' : 'const';
+    out.push({
+      title: `Convert 'var' to '${target}'`,
+      kind: 'refactor',
+      edits: [{ start: legacyVar.start, end: legacyVar.start + 3, text: target }],
+    });
+  }
+
+  // 4e. Refactor: Convert string `+` concatenation to template literal
+  let topPlus: BinaryExpr | undefined;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const n = path[i];
+    if (n.kind === 'Binary' && n.op === '+') topPlus = n;
+    else if (topPlus) break;
+  }
+  if (topPlus) {
+    const parts: Expr[] = [];
+    const flatten = (e: Expr): void => {
+      if (e.kind === 'Binary' && e.op === '+') {
+        flatten(e.left);
+        flatten(e.right);
+      } else {
+        parts.push(e);
+      }
+    };
+    flatten(topPlus);
+    const hasString = parts.some((p) => p.kind === 'Literal' && p.type === 'string');
+    const hasExpr = parts.some((p) => !(p.kind === 'Literal' && p.type === 'string'));
+    if (hasString && hasExpr) {
+      const tpl = parts
+        .map((p) => {
+          if (p.kind === 'Literal' && p.type === 'string') {
+            return p.raw.slice(1, -1).replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+          }
+          return `\${${doc.src.slice(p.start, p.end)}}`;
+        })
+        .join('');
+      out.push({
+        title: 'Convert to template literal',
+        kind: 'refactor',
+        edits: [{ start: topPlus.start, end: topPlus.end, text: `\`${tpl}\`` }],
+      });
     }
   }
 

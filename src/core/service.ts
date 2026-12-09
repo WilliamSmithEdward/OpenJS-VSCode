@@ -9,7 +9,7 @@
 import {
   pathAt, walk, type ArrowFunction, type CallExpr,
   type Expr, type FunctionDecl, type FunctionExpr, type MemberExpr, type MethodDef,
-  type Node, type Pattern, type Program, type Span, type SyntaxError,
+  type NewExpr, type Node, type Pattern, type Program, type Span, type SyntaxError,
 } from './ast';
 import type { Index } from './index';
 import type { DocNotes } from './jsdoc';
@@ -260,6 +260,29 @@ function collectPatternBindings(pat: Pattern, out: LocalBinding[], scopeNode: No
   }
 }
 
+const ARRAY_CALLBACK_METHODS = new Set([
+  'map', 'filter', 'forEach', 'find', 'findIndex', 'findLast', 'findLastIndex',
+  'some', 'every', 'flatMap',
+]);
+
+function literalPreview(expr: Expr | undefined): string | undefined {
+  let cur = expr;
+  while (cur && (cur.kind === 'AsExpr' || cur.kind === 'SatisfiesExpr')) cur = cur.expr;
+  if (!cur) return undefined;
+  if (cur.kind === 'Literal') {
+    if (cur.type === 'number' || cur.type === 'bigint' || cur.type === 'boolean' || cur.type === 'null') {
+      return cur.raw;
+    }
+    if (cur.type === 'string' && cur.raw.length <= 60) {
+      return cur.raw;
+    }
+  }
+  if (cur.kind === 'Unary' && (cur.op === '-' || cur.op === '+') && cur.operand.kind === 'Literal' && cur.operand.type === 'number') {
+    return `${cur.op}${cur.operand.raw}`;
+  }
+  return undefined;
+}
+
 export class Service {
   private inferDepth = 0;
   constructor(readonly index: Index) {}
@@ -270,11 +293,29 @@ export class Service {
     for (let i = path.length - 1; i >= 0; i--) {
       const node = path[i];
       if (isFnNode(node)) {
-        for (const p of node.params) {
+        for (let pIdx = 0; pIdx < node.params.length; pIdx++) {
+          const p = node.params[pIdx];
           const list: LocalBinding[] = [];
           collectPatternBindings(p.pattern, list, node, p.type?.text, false, true);
           const hit = list.find((b) => b.name === name);
-          if (hit) return hit;
+          if (hit) {
+            // Infer element type for first parameter of array callbacks (`items.map((item) => ...)`)
+            if (needType && !hit.type && pIdx === 0 && (node.kind === 'ArrowFunction' || node.kind === 'FunctionExpr')) {
+              const callNode = path[i - 1];
+              if (
+                callNode?.kind === 'Call' &&
+                callNode.args[0] === node &&
+                callNode.callee.kind === 'Member' &&
+                !callNode.callee.computed &&
+                callNode.callee.property.kind === 'Ident' &&
+                ARRAY_CALLBACK_METHODS.has(callNode.callee.property.name)
+              ) {
+                const arrType = this.inferExprType(doc, callNode.callee.object, path);
+                if (arrType?.endsWith('[]')) hit.type = arrType.slice(0, -2);
+              }
+            }
+            return hit;
+          }
         }
       }
       if (node.kind === 'Catch' && node.param) {
@@ -323,7 +364,26 @@ export class Service {
               collectPatternBindings(d.id, list, node, d.type?.text, stmt.declKind === 'const');
               const hit = list.find((b) => b.name === name);
               if (hit) {
-                if (needType && !hit.type && d.init) hit.type = this.inferExprType(doc, d.init, path);
+                if (needType && !hit.type && d.init) {
+                  if (d.id.kind === 'Ident') {
+                    hit.type = this.inferExprType(doc, d.init, path);
+                  } else if (d.id.kind === 'ArrayPattern') {
+                    const initType = this.inferExprType(doc, d.init, path);
+                    if (initType?.endsWith('[]')) hit.type = initType.slice(0, -2);
+                  } else if (d.id.kind === 'ObjectPattern') {
+                    const initType = this.inferExprType(doc, d.init, path);
+                    const owner = initType ? this.resolveTypeSym(initType) : undefined;
+                    if (owner) {
+                      const prop = d.id.props.find((p) => {
+                        const val = p.value.kind === 'AssignPattern' ? p.value.left : p.value;
+                        return val.kind === 'Ident' && val.name === hit.name;
+                      });
+                      const keyName = prop?.key?.kind === 'Ident' ? prop.key.name : hit.name;
+                      const member = this.index.member(owner, keyName);
+                      if (member?.type) hit.type = member.type;
+                    }
+                  }
+                }
                 return hit;
               }
             }
@@ -511,6 +571,22 @@ export class Service {
         if (expr.op === 'typeof') return 'string';
         if (expr.op === '-' || expr.op === '+' || expr.op === '~') return 'number';
         return undefined;
+      case 'Conditional': {
+        const c = this.inferExprType(doc, expr.consequent, path);
+        const a = this.inferExprType(doc, expr.alternate, path);
+        if (c && a) return c === a ? c : `${c} | ${a}`;
+        return c ?? a;
+      }
+      case 'Logical': {
+        if (expr.op === '&&') return this.inferExprType(doc, expr.right, path);
+        const l = this.inferExprType(doc, expr.left, path)
+          ?.replace(/\s*\|\s*(?:null|undefined)\b/g, '')
+          .replace(/\b(?:null|undefined)\s*\|\s*/g, '')
+          .trim();
+        const r = this.inferExprType(doc, expr.right, path);
+        if (l && r) return l === r ? l : `${l} | ${r}`;
+        return l || r;
+      }
       default:
         return undefined;
     }
@@ -715,13 +791,20 @@ export class Service {
       if (resolved.syms.length > 0) {
         const sym = resolved.syms[0];
         let effectiveSym = sym;
-        // On-demand initializer type inference for module-level `const`/`let` without explicit type
-        if ((sym.kind === 'constant' || sym.kind === 'variable') && !sym.type && sym.uri === doc.uri) {
+        let valueSuffix = '';
+        // On-demand initializer type inference & literal preview for module-level `const`/`let`
+        if ((sym.kind === 'constant' || sym.kind === 'variable') && sym.uri === doc.uri) {
           const declPath = pathAt(doc.program, sym.start);
           const decl = [...declPath].reverse().find((n) => n.kind === 'VarDeclarator');
           if (decl?.kind === 'VarDeclarator' && decl.init) {
-            const inferred = this.inferExprType(doc, decl.init, declPath);
-            if (inferred) effectiveSym = { ...sym, type: inferred };
+            if (!sym.type) {
+              const inferred = this.inferExprType(doc, decl.init, declPath);
+              if (inferred) effectiveSym = { ...sym, type: inferred };
+            }
+            if (sym.kind === 'constant') {
+              const preview = literalPreview(decl.init);
+              if (preview) valueSuffix = ` = ${preview}`;
+            }
           }
         }
         let summary = effectiveSym.summary;
@@ -735,7 +818,7 @@ export class Service {
           }
         }
         return {
-          signature: formatSignature(effectiveSym),
+          signature: `${formatSignature(effectiveSym)}${valueSuffix}`,
           summary,
           notes,
           deprecated: effectiveSym.deprecated,
@@ -746,14 +829,39 @@ export class Service {
       if (resolved.local) {
         const l = resolved.local;
         const prefix = l.isParam ? '(parameter)' : l.isConst ? 'const' : 'let';
+        let valueSuffix = '';
+        let summary: string | undefined;
+        if (l.isConst) {
+          const declPath = pathAt(doc.program, l.start);
+          const decl = [...declPath].reverse().find((n) => n.kind === 'VarDeclarator');
+          if (decl?.kind === 'VarDeclarator' && decl.id.kind === 'Ident' && decl.init) {
+            const preview = literalPreview(decl.init);
+            if (preview) valueSuffix = ` = ${preview}`;
+          }
+        } else if (l.isParam) {
+          for (const s of doc.info.symbols) {
+            if (s.start === l.scopeNode.start && s.notes?.params[l.name]) {
+              summary = s.notes.params[l.name];
+              break;
+            }
+            for (const m of s.members ?? []) {
+              if (m.start === l.scopeNode.start && m.notes?.params[l.name]) {
+                summary = m.notes.params[l.name];
+                break;
+              }
+            }
+            if (summary) break;
+          }
+        }
         return {
-          signature: `${prefix} ${l.name}${l.type ? `: ${l.type}` : ''}`,
+          signature: `${prefix} ${l.name}${l.type ? `: ${l.type}` : ''}${valueSuffix}`,
+          summary,
           range: resolved.range,
         };
       }
     }
 
-    // Fallback hovers for `this`, object literal property keys, and namespace imports
+    // Fallback hovers for `this`, `super`, object literal property keys, and namespace imports
     const path = pathAt(doc.program, offset);
     const leaf = path[path.length - 1];
     if (!leaf) return undefined;
@@ -766,6 +874,19 @@ export class Service {
           summary: owner?.summary,
           range: { start: leaf.start, end: leaf.end },
         };
+      }
+    }
+    if (leaf.kind === 'Super') {
+      for (let i = path.length - 1; i >= 0; i--) {
+        const n = path[i];
+        if ((n.kind === 'ClassDecl' || n.kind === 'ClassExpr') && n.superClass?.kind === 'Ident') {
+          const baseSym = this.resolveTypeSym(n.superClass.name);
+          return {
+            signature: `super: ${baseSym?.name ?? n.superClass.name}`,
+            summary: baseSym?.summary,
+            range: { start: leaf.start, end: leaf.end },
+          };
+        }
       }
     }
     const parent = path[path.length - 2];
@@ -972,10 +1093,10 @@ export class Service {
   /** Signature help inside a function/method/constructor call. */
   signatureHelp(doc: Doc, offset: number): SignatureHelpInfo | undefined {
     const path = pathAt(doc.program, offset);
-    let call: CallExpr | undefined;
+    let call: CallExpr | NewExpr | undefined;
     for (let i = path.length - 1; i >= 0; i--) {
       const n = path[i];
-      if (n.kind === 'Call' && offset >= n.argsStart && offset <= n.end) {
+      if ((n.kind === 'Call' || n.kind === 'New') && n.argsStart !== undefined && offset >= n.argsStart && offset <= n.end) {
         call = n;
         break;
       }
@@ -983,7 +1104,18 @@ export class Service {
     if (!call) return undefined;
 
     let sym: Sym | undefined;
-    if (call.callee.kind === 'Ident') {
+    if (call.kind === 'New') {
+      if (call.callee.kind === 'Ident') {
+        const cls = this.resolveTypeSym(call.callee.name) ?? this.resolveName(doc, call.callee.name)[0];
+        if (cls) {
+          sym = this.index.member(cls, 'constructor');
+        }
+        if (!sym) {
+          const ctorIface = this.index.findType(`${call.callee.name}Constructor`);
+          if (ctorIface) sym = this.index.member(ctorIface, 'new');
+        }
+      }
+    } else if (call.callee.kind === 'Ident') {
       sym = this.resolveName(doc, call.callee.name)[0];
     } else if (call.callee.kind === 'Member' && !call.callee.computed && call.callee.property.kind === 'Ident') {
       const objType = this.inferExprType(doc, call.callee.object, path);

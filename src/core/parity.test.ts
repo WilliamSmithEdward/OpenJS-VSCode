@@ -165,9 +165,64 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(hoverAt('PORT', 0)?.signature).toContain('PORT: number');
     expect(hoverAt('PORT', 1)?.signature).toContain('PORT: number');
     expect(hoverAt('retries', 1)?.signature).toBe('const retries: number');
-    expect(hoverAt('step', 1)?.signature).toBe('const step: number');
+    expect(hoverAt('step', 1)?.signature).toBe('const step: number = -1');
     expect(hoverAt('limit', 0)?.signature).toBe('const limit: number');
     expect(hoverAt('this')?.signature).toBe('this: Box');
+  });
+
+  it('infers destructured bindings, array callback params, ternary/nullish, super, param JSDoc, constructor signature help, and refactors', () => {
+    const index = new Index();
+    const src = [
+      `export const CFG = { PORT: 8080, HOST: 'localhost' } as const;`,
+      `export class Base {`,
+      `  /** Base service constructor. */`,
+      `  constructor(host: string, port: number) {}`,
+      `}`,
+      `export class Child extends Base {`,
+      `  /** @param target The user to greet. */`,
+      `  greet(target: string, items: string[], maybe?: number) {`,
+      `    const { PORT } = CFG;`,
+      `    const [first] = items;`,
+      `    const mapped = items.map((item) => item.toUpperCase());`,
+      `    const chosen = maybe ?? 42;`,
+      `    const label = maybe ? 'yes' : 'no';`,
+      `    var legacy = 1;`,
+      `    const msg = 'Hello, ' + target + '!';`,
+      `    const b = new Base('a', 80);`,
+      `    return super && PORT && first && mapped && chosen && label && legacy && msg && b;`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/qol.ts', src, 'src/qol.ts', 'src/qol');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const hoverAt = (needle: string, occurrence = 0) => {
+      let idx = -1;
+      for (let i = 0; i <= occurrence; i++) idx = src.indexOf(needle, idx + 1);
+      return service.hover(doc, idx + 1);
+    };
+
+    expect(hoverAt('PORT', 1)?.signature).toBe('const PORT: number');
+    expect(hoverAt('first', 1)?.signature).toBe('const first: string');
+    expect(hoverAt('item.toUpperCase')?.signature).toBe('(parameter) item: string');
+    expect(hoverAt('chosen', 1)?.signature).toBe('const chosen: number');
+    expect(hoverAt('label', 1)?.signature).toBe('const label: string');
+    expect(hoverAt('super')?.signature).toBe('super: Base');
+    expect(hoverAt('target', 1)?.summary).toBe('The user to greet.');
+
+    const newOff = src.indexOf(`new Base('a', `) + `new Base('a', `.length;
+    const sig = service.signatureHelp(doc, newOff);
+    expect(sig?.params.map((p) => p.label)).toEqual(['host: string', 'port: number']);
+    expect(sig?.activeParam).toBe(1);
+
+    const varOff = src.indexOf('var legacy');
+    const varActions = codeActions(doc, { start: varOff, end: varOff + 3 }, [], service);
+    expect(varActions.some((a) => a.title === "Convert 'var' to 'const'" && a.edits[0]?.text === 'const')).toBe(true);
+
+    const plusOff = src.indexOf(`'Hello, ' + target`) + 10;
+    const tplActions = codeActions(doc, { start: plusOff, end: plusOff }, [], service);
+    expect(tplActions.some((a) => a.title === 'Convert to template literal' && a.edits[0]?.text === '`Hello, ${target}!`')).toBe(true);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

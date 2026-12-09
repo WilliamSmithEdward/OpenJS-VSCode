@@ -2,6 +2,7 @@
  * Thin VS Code language provider adapters backed by the pure core `Service`.
  */
 import * as vscode from 'vscode';
+import { pathAt, type JsxElement } from './core/ast';
 import { codeActions, fixAll, organizeImports } from './core/actions';
 import { check as runChecks, type Problem } from './core/checks';
 import { compileErrors } from './core/compile';
@@ -728,6 +729,34 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         return edit;
       },
     }),
+
+    // Linked Editing Ranges for JSX/TSX opening and closing tags (`<Tag>...</Tag>`)
+    vscode.languages.registerLinkedEditingRangeProvider(
+      [{ language: 'javascriptreact' }, { language: 'typescriptreact' }],
+      {
+        provideLinkedEditingRanges(document, position) {
+          const doc = workspace.doc(document);
+          const offset = document.offsetAt(position);
+          const path = pathAt(doc.program, offset);
+          const el = [...path].reverse().find((n): n is JsxElement => n.kind === 'JsxElement' && !n.selfClosing);
+          if (!el) return undefined;
+          const tagName = doc.src.slice(el.tag.start, el.tag.end);
+          if (!tagName || !/^[A-Za-z_$][\w$.:-]*$/.test(tagName)) return undefined;
+          const tail = doc.src.slice(el.start, el.end);
+          const closeSuffix = `</${tagName}>`;
+          if (!tail.endsWith(closeSuffix)) return undefined;
+          const closeStart = el.end - tagName.length - 1;
+          const closeEnd = el.end - 1;
+          const onOpen = offset >= el.tag.start && offset <= el.tag.end;
+          const onClose = offset >= closeStart && offset <= closeEnd;
+          if (!onOpen && !onClose) return undefined;
+          return new vscode.LinkedEditingRanges([
+            rangeOf(doc, { start: el.tag.start, end: el.tag.end }),
+            rangeOf(doc, { start: closeStart, end: closeEnd }),
+          ]);
+        },
+      },
+    ),
 
     // Document Symbols (Outline)
     vscode.languages.registerDocumentSymbolProvider(SELECTOR, {
