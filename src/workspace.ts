@@ -7,6 +7,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import * as vscode from 'vscode';
 import type { Span } from './core/ast';
+import { parseEnvKeys, type EnvKeyDecl } from './core/frameworks';
 import { globToRegExp, matchesAny } from './core/glob';
 import { Index } from './core/index';
 import { openDoc, Service, type Doc } from './core/service';
@@ -20,6 +21,7 @@ const FOLDER_SETTLE_MS = 1000;
 const MAX_NODE_TYPES_FILES = 1500;
 const JS_TS_GLOB = '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}';
 const TEMPLATE_GLOB = '**/*.{html,htm,php,erb,twig,hbs,njk,vue,svelte}';
+const ENV_GLOB = '**/.env{,.local,.example,.development,.production,.test,.sample}';
 const JS_TS_RE = /\.[cm]?[jt]sx?$/i;
 const decoder = new TextDecoder();
 
@@ -73,6 +75,7 @@ export class Workspace implements vscode.Disposable {
   private readonly stubs = new Set<string>();
   private readonly words = new Map<string, Uint32Array>();
   private readonly stimulusRefs = new Map<string, StimulusRef[]>();
+  private readonly envKeys = new Map<string, EnvKeyDecl[]>();
   private readonly reads = new Map<string, number>();
   private readonly excludes = new Map<string, RegExp[]>();
   private readonly changed = new vscode.EventEmitter<void>();
@@ -98,6 +101,13 @@ export class Workspace implements vscode.Disposable {
     const onTemplateChange = (uri: vscode.Uri): void => {
       if (!this.excluded(uri) && this.hasStimulusControllers()) {
         void this.indexTemplateFile(uri).then(() => this.changed.fire());
+      }
+    };
+
+    const envWatcher = vscode.workspace.createFileSystemWatcher(ENV_GLOB);
+    const onEnvChange = (uri: vscode.Uri): void => {
+      if (!this.excluded(uri)) {
+        void this.indexEnvFile(uri).then(() => this.changed.fire());
       }
     };
 
@@ -163,6 +173,12 @@ export class Workspace implements vscode.Disposable {
       templateWatcher.onDidChange(onTemplateChange),
       templateWatcher.onDidDelete((uri) => {
         if (this.stimulusRefs.delete(uri.toString())) this.changed.fire();
+      }),
+      envWatcher,
+      envWatcher.onDidCreate(onEnvChange),
+      envWatcher.onDidChange(onEnvChange),
+      envWatcher.onDidDelete((uri) => {
+        if (this.envKeys.delete(uri.toString())) this.changed.fire();
       }),
       watcher,
       watcher.onDidCreate(fromDisk),
@@ -478,6 +494,12 @@ export class Workspace implements vscode.Disposable {
         }
       }
 
+      // 6. `.env*` key names (key names & offsets only; values are never retained)
+      const envFiles = await vscode.workspace.findFiles(ENV_GLOB, this.excludeGlob());
+      for (let i = 0; i < envFiles.length; i += BATCH) {
+        await Promise.all(envFiles.slice(i, i + BATCH).map((f) => this.indexEnvFile(f)));
+      }
+
       this.indexing = false;
       this.indexed = true;
       this.log.info(`Indexed ${this.index.files.size} files (${this.index.symbolCount} symbols) in ${Date.now() - t0} ms`);
@@ -500,7 +522,7 @@ export class Workspace implements vscode.Disposable {
       const bytes = await vscode.workspace.fs.readFile(uri);
       if (bytes.byteLength > 512_000) return;
       const text = decoder.decode(bytes);
-      if (!text.includes('data-controller') && !text.includes('data-action')) {
+      if (!text.includes('data-controller') && !text.includes('data-action') && !text.includes('-target')) {
         this.stimulusRefs.delete(key);
         return;
       }
@@ -533,6 +555,56 @@ export class Workspace implements vscode.Disposable {
         if (r.kind === 'action' && r.controller === target && r.method === method) {
           out.push({ uri, start: r.start, end: r.end });
         }
+      }
+    }
+    return out;
+  }
+
+  stimulusTargetRefs(controller: string, targetName?: string): { uri: string; start: number; end: number }[] {
+    const out: { uri: string; start: number; end: number }[] = [];
+    const ctrl = controller.toLowerCase();
+    for (const [uri, refs] of this.stimulusRefs) {
+      for (const r of refs) {
+        if (r.kind === 'target' && r.controller === ctrl && (!targetName || r.target === targetName)) {
+          out.push({ uri, start: r.start, end: r.end });
+        }
+      }
+    }
+    return out;
+  }
+
+  private async indexEnvFile(uri: vscode.Uri): Promise<void> {
+    const key = uri.toString();
+    try {
+      const bytes = await vscode.workspace.fs.readFile(uri);
+      if (bytes.byteLength > 256_000) return;
+      const keys = parseEnvKeys(decoder.decode(bytes));
+      if (keys.length > 0) this.envKeys.set(key, keys);
+      else this.envKeys.delete(key);
+    } catch {
+      this.envKeys.delete(key);
+    }
+  }
+
+  envKeyLocations(name: string): { uri: string; start: number; end: number }[] {
+    const out: { uri: string; start: number; end: number }[] = [];
+    for (const [uri, keys] of this.envKeys) {
+      for (const k of keys) {
+        if (k.name === name) out.push({ uri, start: k.start, end: k.end });
+      }
+    }
+    return out;
+  }
+
+  envKeyNames(): { name: string; source: string }[] {
+    const seen = new Set<string>();
+    const out: { name: string; source: string }[] = [];
+    for (const [uri, keys] of this.envKeys) {
+      const source = this.relPathFor(vscode.Uri.parse(uri));
+      for (const k of keys) {
+        if (seen.has(k.name)) continue;
+        seen.add(k.name);
+        out.push({ name: k.name, source });
       }
     }
     return out;

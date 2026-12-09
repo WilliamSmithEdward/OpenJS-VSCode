@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { codeActions } from './actions';
+import { check } from './checks';
+import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
-import { openDoc, Service } from './service';
+import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
@@ -76,6 +79,50 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const refs = scanStimulusTemplate(html);
     expect(refs.filter((r) => r.kind === 'controller').map((r) => r.controller)).toEqual(['hello', 'admin--user-profile']);
     expect(refs.filter((r) => r.kind === 'action').map((r) => `${r.controller}#${r.method}`)).toEqual(['hello#greet', 'admin--user-profile#save']);
+
+    const jsDoc = docsPage({ kind: 'class', name: 'Array', fqn: 'Array', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(jsDoc).toBe('https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array');
+    const webDoc = docsPage({ kind: 'function', name: 'fetch', fqn: 'fetch', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(webDoc).toBe('https://developer.mozilla.org/en-US/docs/Web/API/fetch');
+    const nodeDoc = docsPage({ kind: 'function', name: 'readFile', fqn: 'node:fs.readFile', uri: '', start: 0, end: 0, nameStart: 0, nameEnd: 0 });
+    expect(nodeDoc).toBe('https://nodejs.org/api/fs.html');
+  });
+
+  it('extracts .env key names only without retaining values', () => {
+    const envText = `# comment\nAPI_KEY=super-secret-value\nexport DATABASE_URL="postgres://..."\nINVALID LINE\n`;
+    const keys = parseEnvKeys(envText);
+    expect(keys.map((k) => k.name)).toEqual(['API_KEY', 'DATABASE_URL']);
+    expect(envText.slice(keys[0].start, keys[0].end)).toBe('API_KEY');
+    expect(envText.slice(keys[1].start, keys[1].end)).toBe('DATABASE_URL');
+  });
+
+  it('offers Add async modifier and Prefix unused variable Quick Fixes', () => {
+    const index = new Index();
+    const service = new Service(index);
+    const src = `function load() {\n  const unused = 1;\n  return await fetch('/api');\n}\n`;
+    const doc = openDoc('file:///src/load.ts', src, 'src/load.ts', 'src/load');
+    index.set(doc.info);
+    const problems = check(doc, service);
+
+    const unusedOff = src.indexOf('unused');
+    const unusedActions = codeActions(doc, { start: unusedOff, end: unusedOff + 6 }, problems, service);
+    expect(unusedActions.some((a) => a.title === "Prefix 'unused' with '_'" && a.edits[0]?.text === '_unused')).toBe(true);
+
+    const awaitOff = src.indexOf('await');
+    const asyncActions = codeActions(doc, { start: awaitOff, end: awaitOff + 5 }, problems, service);
+    expect(asyncActions.some((a) => a.title === "Add 'async' modifier" && a.edits[0]?.text === 'async ' && a.edits[0]?.start === 0)).toBe(true);
+  });
+
+  it('completes tsconfig.json paths aliases inside import specifiers', () => {
+    const index = new Index();
+    index.tsconfig = { paths: { '@/*': ['src/*'], '@config': ['src/config.ts'] } };
+    index.set(openDoc('file:///src/models/user.ts', 'export class User {}', 'src/models/user.ts', 'src/models/user').info);
+    const caller = openDoc('file:///src/app.ts', `import { User } from '@/`, 'src/app.ts', 'src/app');
+    index.set(caller.info);
+    const service = new Service(index);
+
+    const items = service.complete(caller, caller.src.length).map((c) => c.label);
+    expect(items).toContain('@/models/user');
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

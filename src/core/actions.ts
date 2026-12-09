@@ -3,7 +3,7 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ClassDecl, type FieldDef, type FunctionDecl, type ImportDecl, type Span, type VarDecl } from './ast';
+import { pathAt, walk, type ArrowFunction, type ClassDecl, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
 import type { Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
@@ -102,6 +102,17 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
         out.push({ title: 'Remove unused imports', kind: 'quickfix', edits, isPreferred: true });
       }
     }
+    if (p.code === 'unused-variable') {
+      const name = doc.src.slice(p.start, p.end);
+      if (name && !name.startsWith('_')) {
+        out.push({
+          title: `Prefix '${name}' with '_'`,
+          kind: 'quickfix',
+          edits: [{ start: p.start, end: p.end, text: `_${name}` }],
+          isPreferred: true,
+        });
+      }
+    }
     // Ignore diagnostic on line
     const lineStart = doc.src.lastIndexOf('\n', p.start) + 1;
     const indent = /^\s*/.exec(doc.src.slice(lineStart))?.[0] ?? '';
@@ -115,6 +126,30 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
   // 2. Auto-import quick fix for unresolved identifier under caret
   const path = pathAt(doc.program, range.start);
   const leaf = path[path.length - 1];
+
+  // 2a. Quick fix: Add `async` modifier when `await` is used inside a non-async function
+  if (path.some((n) => n.kind === 'Await')) {
+    const enclosingFn = [...path].reverse().find(
+      (n): n is FunctionDecl | FunctionExpr | ArrowFunction | MethodDef =>
+        n.kind === 'FunctionDecl' || n.kind === 'FunctionExpr' || n.kind === 'ArrowFunction' || n.kind === 'MethodDef',
+    );
+    if (enclosingFn && !enclosingFn.async) {
+      let insertAt: number | undefined;
+      if (enclosingFn.kind === 'MethodDef') {
+        if (enclosingFn.methodKind === 'method') insertAt = enclosingFn.name.start;
+      } else {
+        insertAt = enclosingFn.start;
+      }
+      if (insertAt !== undefined) {
+        out.push({
+          title: "Add 'async' modifier",
+          kind: 'quickfix',
+          edits: [{ start: insertAt, end: insertAt, text: 'async ' }],
+          isPreferred: true,
+        });
+      }
+    }
+  }
   if (leaf?.kind === 'Ident' && leaf.name && !service.resolve(doc, leaf.start)) {
     const candidates = service.index.exportedByName(leaf.name).filter((s) => s.uri !== doc.uri);
     const insertAt = importInsertOffset(doc);

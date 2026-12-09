@@ -159,11 +159,25 @@ const PRIMITIVE_TO_INTERFACE: Record<string, string> = {
   boolean: 'Boolean',
 };
 
-const MDN_GLOBALS = new Set([
-  'Array', 'Object', 'String', 'Number', 'Promise', 'Map', 'Set', 'RegExp',
-  'Date', 'Error', 'Math', 'JSON', 'URL', 'URLSearchParams', 'Headers',
-  'Response', 'AbortController', 'fetch', 'setTimeout', 'setInterval',
-  'console', 'parseInt', 'parseFloat', 'structuredClone',
+const MDN_JS_GLOBALS = new Set([
+  'Array', 'Object', 'String', 'Number', 'Promise', 'Map', 'Set', 'WeakMap',
+  'WeakSet', 'RegExp', 'Date', 'Error', 'TypeError', 'RangeError',
+  'SyntaxError', 'ReferenceError', 'AggregateError', 'Math', 'JSON',
+  'ArrayBuffer', 'Uint8Array', 'Intl', 'Reflect', 'parseInt', 'parseFloat',
+  'isNaN', 'isFinite', 'encodeURI', 'encodeURIComponent', 'decodeURI',
+  'decodeURIComponent',
+]);
+
+const MDN_WEB_APIS = new Set([
+  'URL', 'URLSearchParams', 'Headers', 'Response', 'RequestInit',
+  'AbortController', 'AbortSignal', 'HTMLElement', 'DOMTokenList',
+  'DOMStringMap', 'Document', 'Window', 'Event', 'CustomEvent',
+  'KeyboardEvent', 'MouseEvent', 'HTMLInputElement', 'HTMLFormElement',
+  'FormData', 'Blob', 'TextEncoder', 'TextDecoder', 'WebSocket',
+  'Performance', 'Console', 'console', 'document', 'window', 'performance',
+  'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+  'queueMicrotask', 'structuredClone', 'requestAnimationFrame',
+  'cancelAnimationFrame', 'atob', 'btoa',
 ]);
 
 export function docsPage(sym: Sym): string | undefined {
@@ -172,8 +186,11 @@ export function docsPage(sym: Sym): string | undefined {
     return `https://nodejs.org/api/${mod}.html`;
   }
   const root = sym.container ?? sym.name;
-  if (MDN_GLOBALS.has(root)) {
+  if (MDN_JS_GLOBALS.has(root)) {
     return `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${root}`;
+  }
+  if (MDN_WEB_APIS.has(root)) {
+    return `https://developer.mozilla.org/en-US/docs/Web/API/${root}`;
   }
   return undefined;
 }
@@ -689,11 +706,46 @@ export class Service {
     return undefined;
   }
 
-  /** Completions at `offset`: member completions, locals, imports, globals, keywords, auto-imports. */
+  /** Completions at `offset`: import aliases, member completions, locals, imports, globals, keywords, auto-imports. */
   complete(doc: Doc, offset: number): CompletionItemInfo[] {
     const path = pathAt(doc.program, offset);
     const items: CompletionItemInfo[] = [];
     const seen = new Set<string>();
+
+    // Import specifier completion for configured `tsconfig.json` / `jsconfig.json` `paths` aliases
+    const lineStart = doc.src.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+    const lineBefore = doc.src.slice(lineStart, offset);
+    const importSpecMatch = /(?:from\s+|import\s*\(?\s*)['"]([^'"]*)$/.exec(lineBefore);
+    if (importSpecMatch) {
+      const typed = importSpecMatch[1];
+      const paths = this.index.tsconfig.paths;
+      if (paths) {
+        const base = this.index.tsconfig.baseUrl
+          ? this.index.tsconfig.baseUrl.replace(/^\.\//, '').replace(/\/$/, '')
+          : '';
+        for (const [pattern, targets] of Object.entries(paths)) {
+          if (pattern.endsWith('/*')) {
+            const aliasPrefix = pattern.slice(0, -1);
+            for (const target of targets) {
+              const rawPrefix = target.replace(/^\.\//, '').replace(/\*$/, '');
+              const targetPrefix = base && base !== '.' ? `${base}/${rawPrefix}` : rawPrefix;
+              for (const file of this.index.files.values()) {
+                if (file.isDts || !file.moduleKey || !file.moduleKey.startsWith(targetPrefix)) continue;
+                const spec = `${aliasPrefix}${file.moduleKey.slice(targetPrefix.length)}`;
+                if (typed && !spec.startsWith(typed)) continue;
+                if (seen.has(spec)) continue;
+                seen.add(spec);
+                items.push({ label: spec, kind: 'module', detail: file.relPath });
+              }
+            }
+          } else if ((!typed || pattern.startsWith(typed)) && !seen.has(pattern)) {
+            seen.add(pattern);
+            items.push({ label: pattern, kind: 'module', detail: targets[0] });
+          }
+        }
+      }
+      if (items.length > 0) return items;
+    }
 
     // Check member access completion: `obj.` or `obj.pr`
     let memberNode: MemberExpr | undefined;

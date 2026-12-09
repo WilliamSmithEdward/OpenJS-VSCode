@@ -355,6 +355,16 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
               addSynthetic(`${vName}Value`, valType, `Stimulus "${vName}" value property.`);
               addSynthetic(`has${cap(vName)}Value`, 'boolean', `Whether the Stimulus "${vName}" value attribute is present.`);
             }
+          } else if (fName === 'classes' && m.init?.kind === 'Array') {
+            for (const item of m.init.items) {
+              if (item?.kind === 'Literal' && item.type === 'string') {
+                const c = unquote(item.raw);
+                if (!c) continue;
+                addSynthetic(`${c}Class`, 'string', `The Stimulus "${c}" CSS class name.`);
+                addSynthetic(`${c}Classes`, 'string[]', `All Stimulus "${c}" CSS class names.`);
+                addSynthetic(`has${cap(c)}Class`, 'boolean', `Whether the Stimulus "${c}" CSS class attribute is present.`);
+              }
+            }
           }
         }
       }

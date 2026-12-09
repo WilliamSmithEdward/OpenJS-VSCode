@@ -6,9 +6,10 @@
  */
 
 export interface StimulusRef {
-  kind: 'controller' | 'action';
+  kind: 'controller' | 'action' | 'target';
   controller: string;
   method?: string;
+  target?: string;
   start: number;
   end: number;
 }
@@ -44,6 +45,7 @@ export function stimulusIdentifier(relPath: string): string | undefined {
 
 const DATA_CONTROLLER_RE = /\bdata-controller\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 const DATA_ACTION_RE = /\bdata-action\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+const DATA_TARGET_RE = /\bdata-([a-z0-9][a-z0-9_-]*)-target\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 /**
  * Scans an HTML / Blade / ERB / Twig / JSX / Vue / Svelte template for
@@ -107,6 +109,31 @@ export function scanStimulusTemplate(src: string): StimulusRef[] {
               end: valStart + tokStart + methodOffsetInDesc + method.length,
             });
           }
+        }
+      }
+    }
+  }
+
+  DATA_TARGET_RE.lastIndex = 0;
+  while ((m = DATA_TARGET_RE.exec(src)) !== null) {
+    const controller = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? '';
+    const valStart = m.index + m[0].lastIndexOf(val);
+    let pos = 0;
+    while (pos < val.length) {
+      while (pos < val.length && /\s/.test(val[pos])) pos++;
+      const tokStart = pos;
+      while (pos < val.length && !/\s/.test(val[pos])) pos++;
+      if (pos > tokStart) {
+        const target = val.slice(tokStart, pos);
+        if (/^[A-Za-z_$][\w$]*$/.test(target)) {
+          refs.push({
+            kind: 'target',
+            controller,
+            target,
+            start: valStart + tokStart,
+            end: valStart + pos,
+          });
         }
       }
     }

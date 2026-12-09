@@ -61,3 +61,36 @@ export function extractFrameworkKeys(program: Program): FrameworkKeyUse[] {
 export function frameworkKeyAt(keys: readonly FrameworkKeyUse[], offset: number): FrameworkKeyUse | undefined {
   return keys.find((k) => k.start <= offset && offset <= k.end);
 }
+
+export interface EnvKeyDecl {
+  name: string;
+  start: number;
+  end: number;
+}
+
+const ENV_KEY_LINE_RE = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=/;
+
+/**
+ * Extracts only key names and character offsets from `.env` / `.env.example` files.
+ * Values are intentionally never captured or retained.
+ */
+export function parseEnvKeys(src: string): EnvKeyDecl[] {
+  const out: EnvKeyDecl[] = [];
+  let lineStart = 0;
+  while (lineStart <= src.length) {
+    const nl = src.indexOf('\n', lineStart);
+    const lineEnd = nl >= 0 ? nl : src.length;
+    const line = src.slice(lineStart, lineEnd);
+    const m = ENV_KEY_LINE_RE.exec(line);
+    if (m) {
+      const name = m[1];
+      const nameIdx = line.indexOf(name);
+      if (nameIdx >= 0) {
+        out.push({ name, start: lineStart + nameIdx, end: lineStart + nameIdx + name.length });
+      }
+    }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+  }
+  return out;
+}
