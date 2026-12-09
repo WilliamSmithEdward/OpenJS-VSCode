@@ -43,7 +43,7 @@ export const GROUPS: { label: string; actions: Action[] }[] = [
     label: 'Test',
     actions: [
       { label: 'Run All Tests', tip: 'Runs all discovered Vitest, Jest, and node --test suites in the Testing view.', icon: 'run-all', command: 'testing.runAll' },
-      { label: 'Go to Test or Tested File', tip: 'Switches between a JS/TS file and its companion test file, or offers to create one.', icon: 'go-to-file', command: 'openjs.goToTest', onFile: true },
+      { label: 'Go to Test', tip: 'Switches between a JS/TS file and its companion test file, or offers to create one.', icon: 'go-to-file', command: 'openjs.goToTest', onFile: true },
       { label: 'Open Test Explorer', tip: 'Focuses the Testing view.', icon: 'beaker', command: 'workbench.view.testing.focus' },
     ],
   },
@@ -54,7 +54,7 @@ export const GROUPS: { label: string; actions: Action[] }[] = [
       { label: 'Format JS/TS Files...', tip: 'Formats JavaScript and TypeScript files in the workspace.', icon: 'wand', command: 'openjs.formatFiles' },
       { label: 'Analyse Workspace', tip: 'Runs configured project analyzers (ESLint, Biome, Oxlint, tsc) over the workspace.', icon: 'checklist', command: 'openjs.analyseWorkspace' },
       { label: 'Reindex Workspace', tip: 'Rebuilds the workspace, tsconfig.json, @types, and stdlib symbol index.', icon: 'refresh', command: 'openjs.reindex' },
-      { label: 'OpenJS Settings', tip: 'Opens the OpenJS Settings page.', icon: 'gear', command: 'openjs.openSettings' },
+      { label: 'Open Settings', tip: 'Opens the OpenJS Settings page.', icon: 'gear', command: 'openjs.openSettings' },
       { label: 'Show Log', tip: 'Shows the OpenJS output log.', icon: 'output', command: 'openjs.showLog' },
       { label: 'Get Started', tip: 'Opens the OpenJS walkthrough: runtime, debugging, and tests.', icon: 'mortar-board', command: 'workbench.action.openWalkthrough', args: ['WilliamSmithE.openjs#openjs.start', false] },
     ],
@@ -122,26 +122,47 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
 
   void refreshStatus();
 
+  const needsTrust = new Set(['openjs.runFile', 'openjs.startRepl', 'openjs.debugFile', 'openjs.profileFile', 'openjs.analyseWorkspace']);
+  const manageTrust: Action = { label: 'Manage Workspace Trust', tip: 'Manage workspace trust settings.', icon: 'shield', command: 'workbench.trust.manage' };
+
   const tree: vscode.TreeDataProvider<Row> = {
     onDidChangeTreeData: changed.event,
     getChildren(row) {
       if (!row) {
         const statusRows: Row[] = [
           {
-            status: detectedVersion ? `Node.js ${detectedVersion}` : vscode.l10n.t('Node.js not found'),
-            detail: activeExe,
-            icon: detectedVersion ? 'check' : 'warning',
-            warn: !detectedVersion,
-            tooltip: vscode.l10n.t('Click to open OpenJS Settings'),
-            action: GROUPS[4].actions[4],
-          },
-          {
             status: vscode.l10n.t('Index'),
             detail: workspace.indexing
-              ? vscode.l10n.t('Indexing...')
+              ? vscode.l10n.t('indexing...')
               : vscode.l10n.t('{0} files, {1} symbols', workspace.index.files.size, workspace.index.symbolCount),
-            icon: 'database',
+            icon: workspace.indexing ? 'sync~spin' : 'database',
+            tooltip: vscode.l10n.t('The symbols OpenJS knows of, from the workspace, @types, and bundled stubs.'),
           },
+          detectedVersion
+            ? {
+                status: 'Node.js',
+                detail: detectedVersion,
+                icon: 'pass',
+                tooltip: `${activeExe} -v`,
+                action: GROUPS[4].actions[4],
+              }
+            : vscode.workspace.isTrusted
+              ? {
+                  status: 'Node.js',
+                  detail: vscode.l10n.t('not found'),
+                  icon: 'warning',
+                  warn: true,
+                  tooltip: vscode.l10n.t("The Node.js executable '{0}' did not run. Select to open OpenJS Settings.", activeExe),
+                  action: GROUPS[4].actions[4],
+                }
+              : {
+                  status: 'Node.js',
+                  detail: vscode.l10n.t('off in an untrusted workspace'),
+                  icon: 'shield',
+                  warn: true,
+                  tooltip: vscode.l10n.t('Node.js is not run until the workspace is trusted. Select to manage workspace trust.'),
+                  action: manageTrust,
+                },
         ];
         return [...statusRows, ...GROUPS.map((group) => ({ group }))];
       }
@@ -154,7 +175,8 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
       if ('status' in row) {
         const item = new vscode.TreeItem(row.status, vscode.TreeItemCollapsibleState.None);
         item.description = row.detail;
-        item.tooltip = row.tooltip ?? `${row.status}: ${row.detail}`;
+        item.tooltip = [`${row.status}: ${row.detail}`, row.tooltip].filter(Boolean).join('\n');
+        item.accessibilityInformation = { label: `${row.status}: ${row.detail}` };
         item.iconPath = new vscode.ThemeIcon(row.icon, row.warn ? new vscode.ThemeColor('problemsWarningIcon.foreground') : undefined);
         if (row.action) {
           item.command = { command: row.action.command, title: row.status, arguments: row.action.args };
@@ -162,15 +184,20 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
         return item;
       }
       if ('group' in row) {
-        return new vscode.TreeItem(vscode.l10n.t(row.group.label), vscode.TreeItemCollapsibleState.Expanded);
+        const group = new vscode.TreeItem(vscode.l10n.t(row.group.label), vscode.TreeItemCollapsibleState.Collapsed);
+        group.id = `group:${row.group.label}`;
+        return group;
       }
       const label = vscode.l10n.t(row.action.label);
       const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
-      if (row.action.onFile) {
-        const active = activeJsTsFile();
-        if (active) item.description = active.path.split('/').pop();
-      }
-      item.tooltip = vscode.l10n.t(row.action.tip);
+      const locked = needsTrust.has(row.action.command) && !vscode.workspace.isTrusted;
+      const file = row.action.onFile ? activeJsTsFile()?.path.split('/').pop() : undefined;
+      item.description = locked ? vscode.l10n.t('needs trust') : row.action.onFile ? file ?? vscode.l10n.t('no JS/TS file open') : undefined;
+      item.tooltip = [
+        item.description ? `${label} (${item.description as string})` : label,
+        vscode.l10n.t(row.action.tip),
+        locked ? vscode.l10n.t('Turned off until the workspace is trusted.') : '',
+      ].filter(Boolean).join('\n');
       item.iconPath = new vscode.ThemeIcon(row.action.icon);
       item.command = { command: row.action.command, title: label, arguments: row.action.args };
       return item;
