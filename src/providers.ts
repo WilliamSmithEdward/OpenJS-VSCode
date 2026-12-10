@@ -2,6 +2,7 @@
  * Thin VS Code language provider adapters backed by the pure core `Service`.
  */
 import * as vscode from 'vscode';
+import { pathAt, type JsxElement } from './core/ast';
 import { codeActions, fixAll, organizeImports } from './core/actions';
 import { check as runChecks, type Problem } from './core/checks';
 import { compileErrors } from './core/compile';
@@ -99,6 +100,16 @@ function formatDocBody(
   }
   if (notes?.throws?.length) {
     parts.push(`${vscode.l10n.t('Exceptions:')}  \n${notes.throws.map((t) => `\`${t.type}\`${t.text ? ` ${t.text}` : ''}`).join('  \n')}`);
+  }
+  if (notes?.examples?.length) {
+    for (const ex of notes.examples) {
+      const fenced = ex.startsWith('```') ? ex : `\`\`\`ts\n${ex}\n\`\`\``;
+      parts.push(`${vscode.l10n.t('Example:')}  \n${fenced}`);
+    }
+  }
+  if (notes?.see?.length) {
+    const seeItems = notes.see.map((s) => (/^https?:\/\//i.test(s) ? `[${s}](${s})` : `\`${s}\``)).join(', ');
+    parts.push(`${vscode.l10n.t('See:')} ${seeItems}`);
   }
   if (docsUrl) {
     parts.push(`[${vscode.l10n.t('Documentation')}](${docsUrl})`);
@@ -429,6 +440,12 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           const md = new vscode.MarkdownString();
           md.appendCodeblock(`${fKey.detail ? `${fKey.detail} ` : ''}${fKey.name}`, 'text');
           md.appendMarkdown(`**${title}**: ${vscode.l10n.t('{0} reference(s) in workspace', uses.length)}`);
+          if (fKey.kind === 'env') {
+            const envFiles = [...new Set(workspace.envKeyLocations(fKey.name).map((l) => workspace.relPathFor(vscode.Uri.parse(l.uri))))];
+            if (envFiles.length > 0) {
+              md.appendMarkdown(`\n\n${vscode.l10n.t('Defined in:')} ${envFiles.map((f) => `\`${f}\``).join(', ')}`);
+            }
+          }
           return new vscode.Hover(md, rangeOf(doc, fKey));
         }
         const info = service.hover(doc, offset);
@@ -728,6 +745,34 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         return edit;
       },
     }),
+
+    // Linked Editing Ranges for JSX/TSX opening and closing tags (`<Tag>...</Tag>`)
+    vscode.languages.registerLinkedEditingRangeProvider(
+      [{ language: 'javascriptreact' }, { language: 'typescriptreact' }],
+      {
+        provideLinkedEditingRanges(document, position) {
+          const doc = workspace.doc(document);
+          const offset = document.offsetAt(position);
+          const path = pathAt(doc.program, offset);
+          const el = [...path].reverse().find((n): n is JsxElement => n.kind === 'JsxElement' && !n.selfClosing);
+          if (!el) return undefined;
+          const tagName = doc.src.slice(el.tag.start, el.tag.end);
+          if (!tagName || !/^[A-Za-z_$][\w$.:-]*$/.test(tagName)) return undefined;
+          const tail = doc.src.slice(el.start, el.end);
+          const closeSuffix = `</${tagName}>`;
+          if (!tail.endsWith(closeSuffix)) return undefined;
+          const closeStart = el.end - tagName.length - 1;
+          const closeEnd = el.end - 1;
+          const onOpen = offset >= el.tag.start && offset <= el.tag.end;
+          const onClose = offset >= closeStart && offset <= closeEnd;
+          if (!onOpen && !onClose) return undefined;
+          return new vscode.LinkedEditingRanges([
+            rangeOf(doc, { start: el.tag.start, end: el.tag.end }),
+            rangeOf(doc, { start: closeStart, end: closeEnd }),
+          ]);
+        },
+      },
+    ),
 
     // Document Symbols (Outline)
     vscode.languages.registerDocumentSymbolProvider(SELECTOR, {

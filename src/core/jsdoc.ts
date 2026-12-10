@@ -17,6 +17,7 @@ export interface DocNotes {
   deprecated?: string | true;
   templates: string[];
   see: string[];
+  examples?: string[];
 }
 
 export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
@@ -35,6 +36,7 @@ export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
   const throws: { type: string; text: string }[] = [];
   const templates: string[] = [];
   const see: string[] = [];
+  const examples: string[] = [];
   let returns: string | undefined;
   let returnType: string | undefined;
   let type: string | undefined;
@@ -84,9 +86,14 @@ export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
         }
       } else if (currentTag === 'see') {
         if (rest) see.push(rest);
+      } else if (currentTag === 'example') {
+        examples.push(rest);
       }
     } else if (!inTags) {
       summaryLines.push(line);
+    } else if (currentTag === 'example' && examples.length > 0) {
+      const idx = examples.length - 1;
+      examples[idx] = examples[idx] ? `${examples[idx]}\n${line}` : line;
     } else if (trimmed) {
       // Continuation line for the previous tag
       if ((currentTag === 'param' || currentTag === 'arg') && currentKey) {
@@ -100,6 +107,7 @@ export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
   }
 
   const summary = summaryLines.join('\n').trim() || undefined;
+  const cleanedExamples = examples.map((e) => e.trim()).filter(Boolean);
   return {
     summary,
     params,
@@ -111,5 +119,6 @@ export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
     deprecated,
     templates,
     see,
+    examples: cleanedExamples.length > 0 ? cleanedExamples : undefined,
   };
 }

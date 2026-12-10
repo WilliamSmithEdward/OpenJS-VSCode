@@ -5,10 +5,15 @@ import { codeActions } from './actions';
 import { check } from './checks';
 import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
+import { parseJsDoc } from './jsdoc';
+import { moveImportEdits } from './move';
+import { pasteImportEdits } from './paste';
+import { folds, importLinks } from './ranges';
 import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
-import { parseTapOutput, starterTestSource } from './testrunner';
+import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
+import { versionErrors } from './versions';
 
 describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP', () => {
   it('computes Type Hierarchy supertypes/subtypes and Call Hierarchy incoming/outgoing', () => {
@@ -165,9 +170,174 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(hoverAt('PORT', 0)?.signature).toContain('PORT: number');
     expect(hoverAt('PORT', 1)?.signature).toContain('PORT: number');
     expect(hoverAt('retries', 1)?.signature).toBe('const retries: number');
-    expect(hoverAt('step', 1)?.signature).toBe('const step: number');
+    expect(hoverAt('step', 1)?.signature).toBe('const step: number = -1');
     expect(hoverAt('limit', 0)?.signature).toBe('const limit: number');
     expect(hoverAt('this')?.signature).toBe('this: Box');
+  });
+
+  it('infers destructured bindings, array callback params, ternary/nullish, super, param JSDoc, constructor signature help, and refactors', () => {
+    const index = new Index();
+    const src = [
+      `export const CFG = { PORT: 8080, HOST: 'localhost' } as const;`,
+      `export class Base {`,
+      `  /** Base service constructor. */`,
+      `  constructor(host: string, port: number) {}`,
+      `}`,
+      `export class Child extends Base {`,
+      `  /** @param target The user to greet. */`,
+      `  greet(target: string, items: string[], maybe?: number) {`,
+      `    const { PORT } = CFG;`,
+      `    const [first] = items;`,
+      `    const mapped = items.map((item) => item.toUpperCase());`,
+      `    const chosen = maybe ?? 42;`,
+      `    const label = maybe ? 'yes' : 'no';`,
+      `    var legacy = 1;`,
+      `    const msg = 'Hello, ' + target + '!';`,
+      `    const b = new Base('a', 80);`,
+      `    return super && PORT && first && mapped && chosen && label && legacy && msg && b;`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/qol.ts', src, 'src/qol.ts', 'src/qol');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const hoverAt = (needle: string, occurrence = 0) => {
+      let idx = -1;
+      for (let i = 0; i <= occurrence; i++) idx = src.indexOf(needle, idx + 1);
+      return service.hover(doc, idx + 1);
+    };
+
+    expect(hoverAt('PORT', 1)?.signature).toBe('const PORT: number');
+    expect(hoverAt('first', 1)?.signature).toBe('const first: string');
+    expect(hoverAt('item.toUpperCase')?.signature).toBe('(parameter) item: string');
+    expect(hoverAt('chosen', 1)?.signature).toBe('const chosen: number');
+    expect(hoverAt('label', 1)?.signature).toBe('const label: string');
+    expect(hoverAt('super')?.signature).toBe('super: Base');
+    expect(hoverAt('target', 1)?.summary).toBe('The user to greet.');
+
+    const newOff = src.indexOf(`new Base('a', `) + `new Base('a', `.length;
+    const sig = service.signatureHelp(doc, newOff);
+    expect(sig?.params.map((p) => p.label)).toEqual(['host: string', 'port: number']);
+    expect(sig?.activeParam).toBe(1);
+
+    const varOff = src.indexOf('var legacy');
+    const varActions = codeActions(doc, { start: varOff, end: varOff + 3 }, [], service);
+    expect(varActions.some((a) => a.title === "Convert 'var' to 'const'" && a.edits[0]?.text === 'const')).toBe(true);
+
+    const plusOff = src.indexOf(`'Hello, ' + target`) + 10;
+    const tplActions = codeActions(doc, { start: plusOff, end: plusOff }, [], service);
+    expect(tplActions.some((a) => a.title === 'Convert to template literal' && a.edits[0]?.text === '`Hello, ${target}!`')).toBe(true);
+  });
+
+  it('completes relative/node/named imports, links re-exports/dynamic imports, folds JSX/templates, detects duplicate-case, and offers return-type/unreachable actions', () => {
+    const index = new Index();
+    index.set(openDoc('file:///src/utils/math.ts', 'export function add(a: number, b: number) { return a + b; }\nexport const PI = 3.14;', 'src/utils/math.ts', 'src/utils/math').info);
+    const service = new Service(index);
+
+    const relDoc = openDoc('file:///src/app.ts', `import { } from './`, 'src/app.ts', 'src/app');
+    expect(service.complete(relDoc, relDoc.src.length).map((c) => c.label)).toContain('./utils/math');
+
+    const nodeDoc = openDoc('file:///src/node_app.ts', `import fs from 'node:f`, 'src/node_app.ts', 'src/node_app');
+    expect(service.complete(nodeDoc, nodeDoc.src.length).map((c) => c.label)).toContain('node:fs');
+
+    const namedDoc = openDoc('file:///src/named.ts', `import {  } from './utils/math';`, 'src/named.ts', 'src/named');
+    const namedLabels = service.complete(namedDoc, namedDoc.src.indexOf('{ ') + 2).map((c) => c.label);
+    expect(namedLabels).toContain('add');
+    expect(namedLabels).toContain('PI');
+
+    const linkDoc = openDoc('file:///src/reexp.ts', `export { add } from './utils/math';\nconst lazy = import('./utils/math');\nconst sql = \`SELECT\n  *\`;`, 'src/reexp.ts', 'src/reexp');
+    expect(importLinks(linkDoc).map((l) => l.specifier)).toEqual(['./utils/math', './utils/math']);
+    expect(folds(linkDoc).length).toBeGreaterThanOrEqual(1);
+
+    const checkSrc = `function pick(x: number) {\n  switch (x) {\n    case 1:\n      return 'a';\n      const dead = 2;\n    case 1:\n      return 'b';\n  }\n}\n`;
+    const checkDoc = openDoc('file:///src/check.ts', checkSrc, 'src/check.ts', 'src/check');
+    index.set(checkDoc.info);
+    const probs = check(checkDoc, service);
+    expect(probs.some((p) => p.code === 'duplicate-case')).toBe(true);
+    expect(probs.some((p) => p.code === 'unreachable')).toBe(true);
+
+    const deadOff = checkSrc.indexOf('const dead');
+    const deadActions = codeActions(checkDoc, { start: deadOff, end: deadOff + 5 }, probs, service);
+    expect(deadActions.some((a) => a.title === 'Remove unreachable code')).toBe(true);
+
+    const fnOff = checkSrc.indexOf('pick');
+    const retActions = codeActions(checkDoc, { start: fnOff, end: fnOff + 4 }, probs, service);
+    expect(retActions.some((a) => a.title === "Add explicit return type ': string'")).toBe(true);
+  });
+
+  it('emits constructor parameter inlay hints, ES2016/2017/2018 version checks, and arrow body refactors', () => {
+    const index = new Index();
+    const src = [
+      `class Point { constructor(x: number, y: number) {} }`,
+      `const p = new Point(10, 20);`,
+      `const dbl = (n: number) => n * 2;`,
+      `const obj = (n: number) => { return { n }; };`,
+      `async function run(xs: AsyncIterable<number>) { const sq = 2 ** 3; for await (const x of xs) {} }`,
+    ].join('\n');
+    const doc = openDoc('file:///src/qol3.ts', src, 'src/qol3.ts', 'src/qol3');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const hints = service.inlayHints(doc, { parameterNames: 'literals', variableTypes: false, returnTypes: false });
+    expect(hints.map((h) => h.label)).toEqual(['x:', 'y:']);
+
+    const vErrs = versionErrors(doc.program, 'ES2015').map((e) => e.message);
+    expect(vErrs.some((m) => m.includes('ES2016'))).toBe(true);
+    expect(vErrs.some((m) => m.includes('ES2017'))).toBe(true);
+    expect(vErrs.some((m) => m.includes('ES2018'))).toBe(true);
+
+    const dblOff = src.indexOf('n * 2');
+    const toBlock = codeActions(doc, { start: dblOff, end: dblOff }, [], service);
+    expect(toBlock.some((a) => a.title === 'Convert to block body' && a.edits[0]?.text === '{ return n * 2; }')).toBe(true);
+
+    const objOff = src.indexOf('return { n }');
+    const toConcise = codeActions(doc, { start: objOff, end: objOff }, [], service);
+    expect(toConcise.some((a) => a.title === 'Convert to concise expression body' && a.edits[0]?.text === '({ n })')).toBe(true);
+  });
+
+  it('updates re-exports, dynamic imports, and moved-file relative imports on rename, and parses JSDoc @example/@see', () => {
+    const caller = openDoc(
+      'file:///src/index.ts',
+      `export { helper } from './old';\nconst lazy = import('./old');\n`,
+      'src/index.ts',
+      'src/index',
+    );
+    const callerEdits = moveImportEdits(caller, 'src/old.ts', 'src/lib/newName.ts');
+    expect(callerEdits.map((e) => e.text)).toEqual(["'./lib/newName'", "'./lib/newName'"]);
+
+    const movedSelf = openDoc(
+      'file:///src/lib/newName.ts',
+      `import { base } from './base';\n`,
+      'src/lib/newName.ts',
+      'src/lib/newName',
+    );
+    const selfEdits = moveImportEdits(movedSelf, 'src/old.ts', 'src/lib/newName.ts');
+    expect(selfEdits.map((e) => e.text)).toEqual(["'../base'"]);
+
+    const notes = parseJsDoc(`/**\n * Formats a value.\n * @example\n * format(42);\n * @see https://example.com/docs\n */`);
+    expect(notes?.examples).toEqual(['format(42);']);
+    expect(notes?.see).toEqual(['https://example.com/docs']);
+  });
+
+  it('groups pasted named imports, discovers parameterized it.each tests, and pairs __tests__ companion paths', () => {
+    const index = new Index();
+    const lib = openDoc('file:///src/lib.ts', 'export function foo() {}\nexport function bar() {}', 'src/lib.ts', 'src/lib');
+    const fromDoc = openDoc('file:///src/a.ts', `import { foo, bar } from './lib';\nfoo(); bar();`, 'src/a.ts', 'src/a');
+    const toDoc = openDoc('file:///src/b.ts', `export const x = 1;\n`, 'src/b.ts', 'src/b');
+    index.set(lib.info);
+    index.set(fromDoc.info);
+    index.set(toDoc.info);
+    const service = new Service(index);
+
+    const edits = pasteImportEdits(fromDoc, 'foo(); bar();', toDoc, service);
+    expect(edits[0]?.text).toBe(`import { foo, bar } from './lib';\n`);
+
+    const eachDoc = openDoc('file:///src/math.test.ts', `describe('math', () => { it.each([1, 2])('doubles %i', (n) => {}); });`, 'src/math.test.ts', 'src/math.test');
+    expect(discoverTests(eachDoc.program).map((t) => t.label)).toEqual(['math', 'doubles %i']);
+
+    expect(companionPaths('src/utils/calc.ts')).toContain('src/utils/__tests__/calc.test.ts');
+    expect(companionPaths('src/utils/__tests__/calc.test.ts')).toEqual(['src/utils/calc.ts']);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

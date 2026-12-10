@@ -3,7 +3,7 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type ClassDecl, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
 import type { Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
@@ -113,6 +113,17 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
         });
       }
     }
+    if (p.code === 'unreachable') {
+      const lineStartDel = doc.src.lastIndexOf('\n', p.start) + 1;
+      const lineEndDel = doc.src.indexOf('\n', p.end);
+      const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : p.end;
+      out.push({
+        title: 'Remove unreachable code',
+        kind: 'quickfix',
+        edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+        isPreferred: true,
+      });
+    }
     // Ignore diagnostic on line
     const lineStart = doc.src.lastIndexOf('\n', p.start) + 1;
     const indent = /^\s*/.exec(doc.src.slice(lineStart))?.[0] ?? '';
@@ -186,6 +197,36 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       kind: 'refactor',
       edits: [{ start: lineStart, end: lineStart, text: block }],
     });
+  }
+
+  // 3b. Refactor: Add explicit return type annotation in TypeScript files
+  const fnOrMethod = [...path].reverse().find(
+    (n): n is FunctionDecl | MethodDef => (n.kind === 'FunctionDecl' || n.kind === 'MethodDef') && !n.returnType && Boolean(n.body),
+  );
+  if (doc.isTs && fnOrMethod && fnOrMethod.body && range.start <= fnOrMethod.body.start) {
+    const retTypes = new Set<string>();
+    walk(fnOrMethod.body, (inner) => {
+      if (inner !== fnOrMethod.body && (inner.kind === 'FunctionDecl' || inner.kind === 'FunctionExpr' || inner.kind === 'ArrowFunction' || inner.kind === 'MethodDef')) {
+        return false;
+      }
+      if (inner.kind === 'Return' && inner.arg) {
+        const t = service.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+        if (t) retTypes.add(t);
+      }
+    });
+    if (retTypes.size > 0) {
+      const union = [...retTypes].join(' | ');
+      const finalType = fnOrMethod.async ? `Promise<${union}>` : union;
+      let parenEnd = fnOrMethod.body.start;
+      while (parenEnd > fnOrMethod.start && doc.src[parenEnd - 1] !== ')') parenEnd--;
+      if (parenEnd > fnOrMethod.start) {
+        out.push({
+          title: `Add explicit return type ': ${finalType}'`,
+          kind: 'refactor',
+          edits: [{ start: parenEnd, end: parenEnd, text: `: ${finalType}` }],
+        });
+      }
+    }
   }
 
   // 4. Refactor: Generate constructor from class fields
@@ -278,6 +319,111 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
           });
         }
       }
+    }
+  }
+
+  // 4d. Refactor: Convert `var` to `const` or `let`
+  const legacyVar = [...path].reverse().find((n): n is VarDecl => n.kind === 'VarDecl' && n.declKind === 'var');
+  if (legacyVar && doc.src.slice(legacyVar.start, legacyVar.start + 3) === 'var') {
+    const names = new Set<string>();
+    for (const d of legacyVar.decls) {
+      if (d.id.kind === 'Ident' && d.id.name) names.add(d.id.name);
+    }
+    const scope = [...path].reverse().find((n) => n.kind === 'Block' || n.kind === 'Program');
+    let reassigned = legacyVar.decls.some((d) => !d.init);
+    if (!reassigned && scope && names.size > 0) {
+      walk(scope, (n) => {
+        if (n.kind === 'Assign' && n.left.kind === 'Ident' && names.has(n.left.name)) reassigned = true;
+        if (n.kind === 'Update' && n.operand.kind === 'Ident' && names.has(n.operand.name)) reassigned = true;
+      });
+    }
+    const target = reassigned ? 'let' : 'const';
+    out.push({
+      title: `Convert 'var' to '${target}'`,
+      kind: 'refactor',
+      edits: [{ start: legacyVar.start, end: legacyVar.start + 3, text: target }],
+    });
+  }
+
+  // 4e. Refactor: Convert string `+` concatenation to template literal
+  let topPlus: BinaryExpr | undefined;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const n = path[i];
+    if (n.kind === 'Binary' && n.op === '+') topPlus = n;
+    else if (topPlus) break;
+  }
+  if (topPlus) {
+    const parts: Expr[] = [];
+    const flatten = (e: Expr): void => {
+      if (e.kind === 'Binary' && e.op === '+') {
+        flatten(e.left);
+        flatten(e.right);
+      } else {
+        parts.push(e);
+      }
+    };
+    flatten(topPlus);
+    const hasString = parts.some((p) => p.kind === 'Literal' && p.type === 'string');
+    const hasExpr = parts.some((p) => !(p.kind === 'Literal' && p.type === 'string'));
+    if (hasString && hasExpr) {
+      const tpl = parts
+        .map((p) => {
+          if (p.kind === 'Literal' && p.type === 'string') {
+            const inner = p.raw.slice(1, -1);
+            let escaped = '';
+            for (let j = 0; j < inner.length; j++) {
+              const ch = inner[j];
+              if (ch === '\\' && j + 1 < inner.length) {
+                const next = inner[j + 1];
+                if (next === "'" || next === '"') {
+                  escaped += next;
+                } else {
+                  escaped += ch + next;
+                }
+                j++;
+              } else if (ch === '\\') {
+                escaped += '\\\\';
+              } else if (ch === '`') {
+                escaped += '\\`';
+              } else if (ch === '$' && inner[j + 1] === '{') {
+                escaped += '\\${';
+                j++;
+              } else {
+                escaped += ch;
+              }
+            }
+            return escaped;
+          }
+          return `\${${doc.src.slice(p.start, p.end)}}`;
+        })
+        .join('');
+      out.push({
+        title: 'Convert to template literal',
+        kind: 'refactor',
+        edits: [{ start: topPlus.start, end: topPlus.end, text: `\`${tpl}\`` }],
+      });
+    }
+  }
+
+  // 4f. Refactor: Arrow function block body <-> concise expression body
+  const arrow = [...path].reverse().find((n): n is ArrowFunction => n.kind === 'ArrowFunction');
+  if (arrow) {
+    if (arrow.body.kind !== 'Block') {
+      const exprText = doc.src.slice(arrow.body.start, arrow.body.end);
+      out.push({
+        title: 'Convert to block body',
+        kind: 'refactor',
+        edits: [{ start: arrow.body.start, end: arrow.body.end, text: `{ return ${exprText}; }` }],
+      });
+    } else if (arrow.body.body.length === 1 && arrow.body.body[0].kind === 'Return' && arrow.body.body[0].arg) {
+      const arg = arrow.body.body[0].arg;
+      const argText = doc.src.slice(arg.start, arg.end);
+      const concise = arg.kind === 'Object' ? `(${argText})` : argText;
+      out.push({
+        title: 'Convert to concise expression body',
+        kind: 'refactor',
+        edits: [{ start: arrow.body.start, end: arrow.body.end, text: concise }],
+      });
     }
   }
 

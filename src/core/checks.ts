@@ -118,6 +118,26 @@ export function check(doc: Doc, service: Service): Problem[] {
   walk(doc.program, (node) => {
     if (node.kind === 'Block' || node.kind === 'Program') {
       checkStmtList(node.body);
+    } else if (node.kind === 'SwitchCase') {
+      checkStmtList(node.consequent);
+    } else if (node.kind === 'Switch') {
+      const seenCases = new Set<string>();
+      for (const c of node.cases) {
+        if (c.test?.kind === 'Literal') {
+          const key = `${c.test.type}:${c.test.raw}`;
+          if (seenCases.has(key)) {
+            raw.push({
+              code: 'duplicate-case',
+              message: `Duplicate case label ${c.test.raw}`,
+              severity: 'warning',
+              start: c.test.start,
+              end: c.test.end,
+            });
+          } else {
+            seenCases.add(key);
+          }
+        }
+      }
     }
 
     // 3. Duplicate object literal keys

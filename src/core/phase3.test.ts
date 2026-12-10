@@ -45,7 +45,12 @@ describe('Phase 3: CDP, profiler, testrunner, and external tools', () => {
     expect(found.length).toBe(3);
     expect(found[1].parentId).toBe('math');
     expect(isTestFilePath('src/math.test.ts')).toBe(true);
-    expect(companionPaths('src/math.ts')).toEqual(['src/math.test.ts', 'src/math.spec.ts']);
+    expect(companionPaths('src/math.ts')).toEqual([
+      'src/math.test.ts',
+      'src/math.spec.ts',
+      'src/__tests__/math.test.ts',
+      'src/__tests__/math.spec.ts',
+    ]);
     expect(companionPaths('src/math.test.ts')).toEqual(['src/math.ts']);
   });
 

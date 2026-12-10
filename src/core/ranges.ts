@@ -51,12 +51,14 @@ export function folds(doc: Doc): FoldRange[] {
     out.push({ start: importStart, end: importEnd, kind: 'imports' });
   }
 
-  // Multi-line blocks, classes, interfaces, enums, switches, arrays, objects
+  // Multi-line blocks, classes, interfaces, enums, switches, arrays, objects, JSX, and template literals
   walk(doc.program, (node) => {
     if (
       node.kind === 'Block' || node.kind === 'ClassDecl' || node.kind === 'ClassExpr' ||
       node.kind === 'InterfaceDecl' || node.kind === 'EnumDecl' || node.kind === 'Switch' ||
-      node.kind === 'Object' || node.kind === 'Array'
+      node.kind === 'Object' || node.kind === 'Array' ||
+      node.kind === 'JsxElement' || node.kind === 'JsxFragment' ||
+      (node.kind === 'Literal' && node.type === 'template')
     ) {
       if (doc.src.slice(node.start, node.end).includes('\n')) {
         out.push({ start: node.start, end: node.end });
@@ -83,16 +85,31 @@ export function selections(doc: Doc, offset: number): Span[] {
 export function importLinks(doc: Doc): DocumentLinkInfo[] {
   const out: DocumentLinkInfo[] = [];
   const seen = new Set<number>();
+  const addSpec = (start: number, end: number, specifier: string): void => {
+    if (!specifier || seen.has(start)) return;
+    seen.add(start);
+    out.push({
+      start: start + 1,
+      end: Math.max(start + 1, end - 1),
+      specifier,
+    });
+  };
   for (const imp of doc.info.imports) {
-    if (!seen.has(imp.specifierStart)) {
-      seen.add(imp.specifierStart);
-      out.push({
-        start: imp.specifierStart + 1,
-        end: Math.max(imp.specifierStart + 1, imp.specifierEnd - 1),
-        specifier: imp.specifier,
-      });
-    }
+    addSpec(imp.specifierStart, imp.specifierEnd, imp.specifier);
   }
+  walk(doc.program, (node) => {
+    if (node.kind === 'ExportDecl' && node.source?.type === 'string') {
+      addSpec(node.source.start, node.source.end, node.source.raw.slice(1, -1));
+    } else if (
+      node.kind === 'Call' &&
+      node.callee.kind === 'Ident' &&
+      node.callee.name === 'import' &&
+      node.args[0]?.kind === 'Literal' &&
+      node.args[0].type === 'string'
+    ) {
+      addSpec(node.args[0].start, node.args[0].end, node.args[0].raw.slice(1, -1));
+    }
+  });
   return out;
 }
 
