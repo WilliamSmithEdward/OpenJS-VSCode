@@ -35,6 +35,14 @@ export function discoverTests(program: Program): DiscoveredTest[] {
       fnName = call.callee.name;
     } else if (call.callee.kind === 'Member' && !call.callee.computed && call.callee.object.kind === 'Ident') {
       fnName = call.callee.object.name;
+    } else if (
+      call.callee.kind === 'Call' &&
+      call.callee.callee.kind === 'Member' &&
+      !call.callee.callee.computed &&
+      call.callee.callee.object.kind === 'Ident'
+    ) {
+      // Parameterized tests: `it.each([...])('case %s', ...)` / `describe.each([...])(...)`
+      fnName = call.callee.callee.object.name;
     }
     if (!fnName) return;
 
@@ -68,13 +76,26 @@ export function discoverTests(program: Program): DiscoveredTest[] {
 /** Suggests companion test or implementation file paths for Go to Test. */
 export function companionPaths(relPath: string): string[] {
   const posix = relPath.replace(/\\/g, '/');
+  const inTestsDir = /^(.*\/)?__tests__\/([^/]+?)(?:\.(test|spec))?(\.[cm]?[jt]sx?)$/i.exec(posix);
+  if (inTestsDir) {
+    const dir = inTestsDir[1] ?? '';
+    return [`${dir}${inTestsDir[2]}${inTestsDir[4]}`];
+  }
   const m = /^(.+?)\.(test|spec)(\.[cm]?[jt]sx?)$/i.exec(posix);
   if (m) {
     return [`${m[1]}${m[3]}`];
   }
   const ext = /^(.+?)(\.[cm]?[jt]sx?)$/i.exec(posix);
   if (ext) {
-    return [`${ext[1]}.test${ext[2]}`, `${ext[1]}.spec${ext[2]}`];
+    const slash = ext[1].lastIndexOf('/');
+    const dir = slash >= 0 ? ext[1].slice(0, slash + 1) : '';
+    const base = slash >= 0 ? ext[1].slice(slash + 1) : ext[1];
+    return [
+      `${ext[1]}.test${ext[2]}`,
+      `${ext[1]}.spec${ext[2]}`,
+      `${dir}__tests__/${base}.test${ext[2]}`,
+      `${dir}__tests__/${base}.spec${ext[2]}`,
+    ];
   }
   return [];
 }

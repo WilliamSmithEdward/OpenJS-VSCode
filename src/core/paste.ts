@@ -21,6 +21,16 @@ export function pasteImportEdits(fromDoc: Doc, copiedText: string, toDoc: Doc, s
   ]);
 
   const toAdd: string[] = [];
+  const groupedNamed = new Map<string, string[]>();
+  const addNamed = (spec: string, item: string): void => {
+    const list = groupedNamed.get(spec);
+    if (list) {
+      if (!list.includes(item)) list.push(item);
+    } else {
+      groupedNamed.set(spec, [item]);
+    }
+  };
+
   for (const name of usedIdents) {
     if (alreadyInTarget.has(name)) continue;
     // Check if `fromDoc` imported `name`
@@ -30,14 +40,15 @@ export function pasteImportEdits(fromDoc: Doc, copiedText: string, toDoc: Doc, s
       const spec = targetFiles[0] && !targetFiles[0].isDts
         ? relativeImportSpecifier(toDoc.info.relPath, targetFiles[0].relPath)
         : imp.specifier;
+      const typePrefix = imp.isType ? 'type ' : '';
       if (imp.imported === 'default') {
-        toAdd.push(`import ${imp.local} from '${spec}';`);
+        toAdd.push(`import ${typePrefix}${imp.local} from '${spec}';`);
       } else if (imp.imported === '*') {
         toAdd.push(`import * as ${imp.local} from '${spec}';`);
       } else if (imp.imported !== imp.local) {
-        toAdd.push(`import { ${imp.imported} as ${imp.local} } from '${spec}';`);
+        addNamed(spec, `${typePrefix}${imp.imported} as ${imp.local}`);
       } else {
-        toAdd.push(`import { ${imp.local} } from '${spec}';`);
+        addNamed(spec, `${typePrefix}${imp.local}`);
       }
       continue;
     }
@@ -45,12 +56,17 @@ export function pasteImportEdits(fromDoc: Doc, copiedText: string, toDoc: Doc, s
     const exported = fromDoc.info.symbols.find((s) => s.name === name && s.exported);
     if (exported) {
       const spec = relativeImportSpecifier(toDoc.info.relPath, fromDoc.info.relPath);
-      toAdd.push(
-        exported.isDefaultExport
-          ? `import ${exported.name} from '${spec}';`
-          : `import { ${exported.name} } from '${spec}';`,
-      );
+      if (exported.isDefaultExport) {
+        toAdd.push(`import ${exported.name} from '${spec}';`);
+      } else {
+        const typePrefix = (exported.kind === 'interface' || exported.kind === 'typeAlias') ? 'type ' : '';
+        addNamed(spec, `${typePrefix}${exported.name}`);
+      }
     }
+  }
+
+  for (const [spec, names] of groupedNamed) {
+    toAdd.push(`import { ${names.join(', ')} } from '${spec}';`);
   }
 
   if (toAdd.length === 0) return [];

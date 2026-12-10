@@ -7,10 +7,11 @@ import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
 import { parseJsDoc } from './jsdoc';
 import { moveImportEdits } from './move';
+import { pasteImportEdits } from './paste';
 import { folds, importLinks } from './ranges';
 import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
-import { parseTapOutput, starterTestSource } from './testrunner';
+import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
 import { versionErrors } from './versions';
 
@@ -317,6 +318,26 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const notes = parseJsDoc(`/**\n * Formats a value.\n * @example\n * format(42);\n * @see https://example.com/docs\n */`);
     expect(notes?.examples).toEqual(['format(42);']);
     expect(notes?.see).toEqual(['https://example.com/docs']);
+  });
+
+  it('groups pasted named imports, discovers parameterized it.each tests, and pairs __tests__ companion paths', () => {
+    const index = new Index();
+    const lib = openDoc('file:///src/lib.ts', 'export function foo() {}\nexport function bar() {}', 'src/lib.ts', 'src/lib');
+    const fromDoc = openDoc('file:///src/a.ts', `import { foo, bar } from './lib';\nfoo(); bar();`, 'src/a.ts', 'src/a');
+    const toDoc = openDoc('file:///src/b.ts', `export const x = 1;\n`, 'src/b.ts', 'src/b');
+    index.set(lib.info);
+    index.set(fromDoc.info);
+    index.set(toDoc.info);
+    const service = new Service(index);
+
+    const edits = pasteImportEdits(fromDoc, 'foo(); bar();', toDoc, service);
+    expect(edits[0]?.text).toBe(`import { foo, bar } from './lib';\n`);
+
+    const eachDoc = openDoc('file:///src/math.test.ts', `describe('math', () => { it.each([1, 2])('doubles %i', (n) => {}); });`, 'src/math.test.ts', 'src/math.test');
+    expect(discoverTests(eachDoc.program).map((t) => t.label)).toEqual(['math', 'doubles %i']);
+
+    expect(companionPaths('src/utils/calc.ts')).toContain('src/utils/__tests__/calc.test.ts');
+    expect(companionPaths('src/utils/__tests__/calc.test.ts')).toEqual(['src/utils/calc.ts']);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

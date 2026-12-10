@@ -369,7 +369,30 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       const tpl = parts
         .map((p) => {
           if (p.kind === 'Literal' && p.type === 'string') {
-            return p.raw.slice(1, -1).replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+            const inner = p.raw.slice(1, -1);
+            let escaped = '';
+            for (let j = 0; j < inner.length; j++) {
+              const ch = inner[j];
+              if (ch === '\\' && j + 1 < inner.length) {
+                const next = inner[j + 1];
+                if (next === "'" || next === '"') {
+                  escaped += next;
+                } else {
+                  escaped += ch + next;
+                }
+                j++;
+              } else if (ch === '\\') {
+                escaped += '\\\\';
+              } else if (ch === '`') {
+                escaped += '\\`';
+              } else if (ch === '$' && inner[j + 1] === '{') {
+                escaped += '\\${';
+                j++;
+              } else {
+                escaped += ch;
+              }
+            }
+            return escaped;
           }
           return `\${${doc.src.slice(p.start, p.end)}}`;
         })
