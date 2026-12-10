@@ -367,8 +367,19 @@ class V8DebugSession implements vscode.DebugAdapter {
         const res = frame
           ? await this.cdp('Debugger.evaluateOnCallFrame', { callFrameId: frame.callFrameId, expression: expr })
           : await this.cdp('Runtime.evaluate', { expression: expr });
+        if (res.exceptionDetails) {
+          const ex = res.exceptionDetails as { text?: string; exception?: CdpProperty['value'] };
+          const msg = ex.exception ? formatRemoteValue(ex.exception) : (ex.text ?? 'Evaluation error');
+          this.sendResponse(req, undefined, false, msg);
+          return;
+        }
         const val = res.result as CdpProperty['value'];
-        this.sendResponse(req, { result: formatRemoteValue(val), variablesReference: 0 });
+        let ref = 0;
+        if (val?.objectId) {
+          ref = this.nextRef++;
+          this.scopeRefs.set(ref, { objectId: val.objectId, frameId });
+        }
+        this.sendResponse(req, { result: formatRemoteValue(val), type: val?.type, variablesReference: ref });
         return;
       }
 
@@ -433,12 +444,31 @@ export function registerDebugger(): vscode.Disposable[] {
         const seen = new Set<string>();
         for (let line = startLine; line <= endLine; line++) {
           const text = document.lineAt(line).text;
-          for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g)) {
-            const name = m[1];
-            if (seen.has(name)) continue;
+          const addName = (name: string, col: number): void => {
+            if (!name || seen.has(name)) return;
             seen.add(name);
-            const col = (m.index ?? 0) + m[0].lastIndexOf(name);
             values.push(new vscode.InlineValueVariableLookup(new vscode.Range(line, col, line, col + name.length), name, false));
+          };
+          for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g)) {
+            addName(m[1], (m.index ?? 0) + m[0].lastIndexOf(m[1]));
+          }
+          // Also show inline values for function / method / arrow parameters in scope
+          const openParen = text.indexOf('(');
+          const closeParen = openParen >= 0 ? text.indexOf(')', openParen + 1) : -1;
+          if (openParen >= 0 && closeParen > openParen + 1 && closeParen - openParen <= 200) {
+            const after = text.slice(closeParen + 1);
+            if (after.includes('=>') || after.includes('{')) {
+              const rawParams = text.slice(openParen + 1, closeParen);
+              let cursor = 0;
+              for (const part of rawParams.split(',')) {
+                const idMatch = /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(part);
+                if (idMatch && idMatch[1] !== 'this') {
+                  const nameIdx = part.indexOf(idMatch[1]);
+                  addName(idMatch[1], openParen + 1 + cursor + nameIdx);
+                }
+                cursor += part.length + 1;
+              }
+            }
           }
         }
         return values;

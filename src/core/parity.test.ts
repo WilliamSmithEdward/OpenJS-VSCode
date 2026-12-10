@@ -340,6 +340,34 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(companionPaths('src/utils/__tests__/calc.test.ts')).toEqual(['src/utils/calc.ts']);
   });
 
+  it('tracks New calls in Call Hierarchy, emits parameter/const semantic tokens, and resolves inferred Type Definitions', () => {
+    const index = new Index();
+    const src = [
+      `export class Widget { render() { return 1; } }`,
+      `export function create(name: string) {`,
+      `  const w = new Widget();`,
+      `  return w;`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/widget.ts', src, 'src/widget.ts', 'src/widget');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const widgetSym = index.findType('Widget')!;
+    const createSym = doc.info.symbols.find((s) => s.name === 'create')!;
+    expect(service.outgoingCalls(doc, createSym).map((c) => c.callee.name)).toEqual(['Widget']);
+    expect(service.incomingCalls(doc, widgetSym).map((c) => c.caller?.name)).toEqual(['create']);
+
+    const toks = service.semanticTokens(doc);
+    const nameOff = src.indexOf('name: string');
+    const wOff = src.indexOf('const w =') + 'const '.length;
+    expect(toks.some((t) => t.start === nameOff && t.type === 'parameter')).toBe(true);
+    expect(toks.some((t) => t.start === wOff && t.type === 'variable' && t.modifiers.includes('readonly'))).toBe(true);
+
+    const retWOff = src.indexOf('return w;') + 'return '.length;
+    expect(service.typeOfAt(doc, retWOff)?.name).toBe('Widget');
+  });
+
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
     const stubsDir = join(__dirname, '..', '..', 'stubs');
     for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {
