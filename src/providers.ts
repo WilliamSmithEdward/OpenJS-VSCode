@@ -618,10 +618,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     vscode.languages.registerTypeDefinitionProvider(SELECTOR, {
       async provideTypeDefinition(document, position) {
         const doc = workspace.doc(document);
-        const resolved = service.resolve(doc, document.offsetAt(position));
-        const typeName = resolved?.local?.type ?? resolved?.syms[0]?.type;
-        if (!typeName) return undefined;
-        const sym = service.resolveTypeSym(typeName);
+        const sym = service.typeOfAt(doc, document.offsetAt(position));
         return sym ? locationOf(sym) : undefined;
       },
     }),

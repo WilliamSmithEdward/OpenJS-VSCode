@@ -1232,6 +1232,22 @@ export class Service {
     return out;
   }
 
+  /** Resolves the type declaration `Sym` of the symbol or expression at `offset` (for Go to Type Definition). */
+  typeOfAt(doc: Doc, offset: number): Sym | undefined {
+    const resolved = this.resolve(doc, offset, true);
+    if (!resolved) return undefined;
+    let typeName = resolved.local?.type ?? resolved.syms[0]?.type;
+    const sym = resolved.syms[0];
+    if (!typeName && sym && (sym.kind === 'constant' || sym.kind === 'variable') && sym.uri === doc.uri) {
+      const declPath = pathAt(doc.program, sym.start);
+      const decl = [...declPath].reverse().find((n) => n.kind === 'VarDeclarator');
+      if (decl?.kind === 'VarDeclarator' && decl.init) {
+        typeName = this.inferExprType(doc, decl.init, declPath);
+      }
+    }
+    return typeName ? this.resolveTypeSym(typeName) : undefined;
+  }
+
   /** Direct and transitive supertypes (classes & interfaces) of `sym`. */
   supertypesOf(sym: Sym): Sym[] {
     const seen = new Set<string>([sym.fqn]);
@@ -1256,7 +1272,7 @@ export class Service {
     const out: CallSiteInfo[] = [];
     walk(doc.program, (node) => {
       if (node.end < sym.start || node.start > sym.end) return false;
-      if (node.kind === 'Call' && node.start >= sym.start && node.end <= sym.end) {
+      if ((node.kind === 'Call' || node.kind === 'New') && node.start >= sym.start && node.end <= sym.end) {
         const targetOffset = node.callee.kind === 'Member' ? node.callee.property.start : node.callee.start;
         const resolved = this.resolve(doc, targetOffset);
         const callee = resolved?.syms[0];
@@ -1283,7 +1299,7 @@ export class Service {
       return undefined;
     };
     walk(doc.program, (node) => {
-      if (node.kind !== 'Call') return;
+      if (node.kind !== 'Call' && node.kind !== 'New') return;
       const ident = node.callee.kind === 'Ident'
         ? node.callee
         : node.callee.kind === 'Member' && !node.callee.computed && node.callee.property.kind === 'Ident'
@@ -1301,10 +1317,26 @@ export class Service {
   /** Semantic tokens for a document (or optional range). */
   semanticTokens(doc: Doc, range?: Span): SemanticTokenInfo[] {
     const tokens: SemanticTokenInfo[] = [];
+    const seenStart = new Set<number>();
     const push = (start: number, length: number, type: typeof TOKEN_TYPES[number], modifiers: (typeof TOKEN_MODIFIERS[number])[] = []): void => {
-      if (length <= 0) return;
+      if (length <= 0 || seenStart.has(start)) return;
       if (range && (start + length < range.start || start > range.end)) return;
+      seenStart.add(start);
       tokens.push({ start, length, type, modifiers });
+    };
+
+    const kindMap: Partial<Record<SymKind, typeof TOKEN_TYPES[number]>> = {
+      class: 'class',
+      interface: 'interface',
+      typeAlias: 'type',
+      enum: 'enum',
+      enumMember: 'enumMember',
+      namespace: 'namespace',
+      function: 'function',
+      method: 'method',
+      property: 'property',
+      constant: 'variable',
+      variable: 'variable',
     };
 
     for (const sym of doc.info.symbols) {
@@ -1313,19 +1345,6 @@ export class Service {
       if (sym.modifiers?.includes('static')) mods.push('static');
       if (sym.async) mods.push('async');
       if (sym.deprecated) mods.push('deprecated');
-      const kindMap: Partial<Record<SymKind, typeof TOKEN_TYPES[number]>> = {
-        class: 'class',
-        interface: 'interface',
-        typeAlias: 'type',
-        enum: 'enum',
-        enumMember: 'enumMember',
-        namespace: 'namespace',
-        function: 'function',
-        method: 'method',
-        property: 'property',
-        constant: 'variable',
-        variable: 'variable',
-      };
       const t = kindMap[sym.kind];
       if (t) push(sym.nameStart, sym.nameEnd - sym.nameStart, t, mods);
       for (const m of sym.members ?? []) {
@@ -1338,6 +1357,23 @@ export class Service {
         if (mt) push(m.nameStart, m.nameEnd - m.nameStart, mt, mMods);
       }
     }
+
+    // Emit parameter and local `const` declarations (pruning subtrees outside `range`)
+    const emitPattern = (pat: Pattern, type: typeof TOKEN_TYPES[number], mods: (typeof TOKEN_MODIFIERS[number])[]): void => {
+      const list: LocalBinding[] = [];
+      collectPatternBindings(pat, list, pat);
+      for (const b of list) push(b.start, b.end - b.start, type, mods);
+    };
+    walk(doc.program, (node) => {
+      if (range && (node.end < range.start || node.start > range.end)) return false;
+      if (isFnNode(node)) {
+        for (const p of node.params) emitPattern(p.pattern, 'parameter', ['declaration']);
+      } else if (node.kind === 'Catch' && node.param) {
+        emitPattern(node.param, 'parameter', ['declaration']);
+      } else if (node.kind === 'VarDecl' && node.declKind === 'const') {
+        for (const d of node.decls) emitPattern(d.id, 'variable', ['declaration', 'readonly']);
+      }
+    });
 
     tokens.sort((a, b) => a.start - b.start);
     return tokens;
