@@ -283,9 +283,83 @@ function literalPreview(expr: Expr | undefined): string | undefined {
   return undefined;
 }
 
+function nodeModulePrefixes(specifier: string): string[] {
+  const out = [specifier];
+  if (!specifier.startsWith('node:')) out.push(`node:${specifier}`);
+  if (specifier === 'node:assert/strict' || specifier === 'assert/strict') {
+    out.push('node:assert');
+  }
+  return out;
+}
+
+function exprKeyText(expr: Expr): string | undefined {
+  if (expr.kind === 'Ident') return expr.name;
+  if (expr.kind === 'Member' && !expr.computed && expr.property.kind === 'Ident') {
+    const base = exprKeyText(expr.object);
+    return base ? `${base}.${expr.property.name}` : undefined;
+  }
+  return undefined;
+}
+
 export class Service {
   private inferDepth = 0;
+  private readonly returnCache = new WeakMap<Doc, Map<number, string | null>>();
   constructor(readonly index: Index) {}
+
+  private findDeclaredModuleMember(specifier: string, memberName: string): readonly Sym[] {
+    for (const prefix of nodeModulePrefixes(specifier)) {
+      const found = this.index.findFqn(`${prefix}.${memberName}`);
+      if (found.length > 0) return found;
+    }
+    return [];
+  }
+
+  private inferReturnType(doc: Doc, sym: Sym): string | undefined {
+    if (sym.type) return sym.type;
+    if ((sym.kind !== 'function' && sym.kind !== 'method') || sym.uri !== doc.uri) return undefined;
+    let map = this.returnCache.get(doc);
+    if (!map) {
+      map = new Map();
+      this.returnCache.set(doc, map);
+    }
+    if (map.has(sym.start)) return map.get(sym.start) ?? undefined;
+    // Mark in-progress as `null` to prevent infinite recursion on recursive functions like `filesIn()`
+    map.set(sym.start, null);
+
+    const fnPath = pathAt(doc.program, sym.start);
+    let fnNode: FunctionDecl | MethodDef | ArrowFunction | FunctionExpr | undefined;
+    for (let i = fnPath.length - 1; i >= 0; i--) {
+      const n = fnPath[i];
+      if ((n.kind === 'FunctionDecl' || n.kind === 'MethodDef') && n.start === sym.start) {
+        fnNode = n;
+        break;
+      }
+      if (n.kind === 'VarDeclarator' && n.start === sym.start && (n.init?.kind === 'ArrowFunction' || n.init?.kind === 'FunctionExpr')) {
+        fnNode = n.init;
+        break;
+      }
+    }
+    if (!fnNode || !fnNode.body) return undefined;
+
+    const retTypes = new Set<string>();
+    if (fnNode.kind === 'ArrowFunction' && fnNode.body.kind !== 'Block') {
+      const t = this.inferExprType(doc, fnNode.body, fnPath);
+      if (t) retTypes.add(t);
+    } else {
+      walk(fnNode.body, (inner) => {
+        if (inner !== fnNode!.body && isFnNode(inner)) return false;
+        if (inner.kind === 'Return' && inner.arg) {
+          const t = this.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+          if (t) retTypes.add(t);
+        }
+      });
+    }
+    if (retTypes.size === 0) return undefined;
+    const union = [...retTypes].join(' | ');
+    const finalType = fnNode.async ? `Promise<${union}>` : union;
+    map.set(sym.start, finalType);
+    return finalType;
+  }
 
   /** Finds a single local binding by name visible at `offset`, inferring its type only if `needType` is true. */
   findLocal(doc: Doc, offset: number, name: string, needType = false, existingPath?: readonly Node[]): LocalBinding | undefined {
@@ -537,7 +611,15 @@ export class Service {
           if (objType?.endsWith('[]')) return objType.slice(0, -2);
           return undefined;
         }
+        const mKey = exprKeyText(expr);
+        if (mKey) {
+          const narrowed = this.narrowedType(mKey, path, expr.start);
+          if (narrowed) return narrowed;
+        }
         if (expr.property.kind !== 'Ident') return undefined;
+        if (expr.object.kind === 'Ident' && expr.object.name === 'import' && expr.property.name === 'meta') {
+          return 'ImportMeta';
+        }
         const objType = this.inferExprType(doc, expr.object, path);
         if (!objType) return undefined;
         const owner = this.resolveTypeSym(objType);
@@ -547,12 +629,35 @@ export class Service {
       case 'Call': {
         if (expr.callee.kind === 'Ident') {
           const syms = this.resolveName(doc, expr.callee.name);
-          if (syms[0]?.type) return syms[0].type;
+          if (syms[0]) return syms[0].type ?? this.inferReturnType(doc, syms[0]);
         } else if (expr.callee.kind === 'Member' && !expr.callee.computed && expr.callee.property.kind === 'Ident') {
+          const propName = expr.callee.property.name;
           const objType = this.inferExprType(doc, expr.callee.object, path);
-          const owner = objType ? this.resolveTypeSym(objType) : undefined;
-          const member = owner ? this.index.member(owner, expr.callee.property.name) : undefined;
-          if (member?.type) return member.type;
+          if (objType) {
+            const owner = this.resolveTypeSym(objType);
+            const member = owner ? this.index.member(owner, propName) : undefined;
+            const retType = member ? (member.type ?? this.inferReturnType(doc, member)) : undefined;
+            if (retType) {
+              // Preserve array element type across chained methods (`.filter`, `.slice`, `.find`, `.at`, `.map`, `.flatMap`)
+              if (objType.endsWith('[]')) {
+                const elem = objType.slice(0, -2);
+                if (retType === 'T[]') return `${elem}[]`;
+                if (retType === 'T') return elem;
+                if (retType === 'T | undefined') return `${elem} | undefined`;
+                if (retType === 'U[]') return 'unknown[]';
+              }
+              return retType;
+            }
+          }
+          // Default or namespace import member call: `fs.readFileSync(...)`, `path.join(...)`
+          if (expr.callee.object.kind === 'Ident') {
+            const nsName = expr.callee.object.name;
+            const imp = doc.info.imports.find((i) => i.local === nsName && (i.imported === '*' || i.imported === 'default'));
+            if (imp) {
+              const modMember = this.findDeclaredModuleMember(imp.specifier, propName)[0];
+              if (modMember?.type) return modMember.type;
+            }
+          }
         }
         return undefined;
       }
@@ -592,19 +697,44 @@ export class Service {
     }
   }
 
-  private narrowedType(varName: string, path: readonly Node[], offset: number): string | undefined {
+  private checkGuard(guard: Expr, targetKey: string): string | undefined {
+    if (guard.kind === 'Logical' && guard.op === '&&') {
+      return this.checkGuard(guard.right, targetKey) ?? this.checkGuard(guard.left, targetKey);
+    }
+    if (guard.kind === 'Binary' && (guard.op === '===' || guard.op === '==')) {
+      if (guard.left.kind === 'Unary' && guard.left.op === 'typeof' && exprKeyText(guard.left.operand) === targetKey && guard.right.kind === 'Literal' && guard.right.type === 'string') {
+        return guard.right.raw.slice(1, -1);
+      }
+    }
+    if (guard.kind === 'Binary' && guard.op === 'instanceof' && exprKeyText(guard.left) === targetKey && guard.right.kind === 'Ident') {
+      return guard.right.name;
+    }
+    if (
+      guard.kind === 'Call' &&
+      guard.callee.kind === 'Member' &&
+      !guard.callee.computed &&
+      guard.callee.object.kind === 'Ident' &&
+      guard.callee.object.name === 'Array' &&
+      guard.callee.property.kind === 'Ident' &&
+      guard.callee.property.name === 'isArray' &&
+      guard.args[0] &&
+      exprKeyText(guard.args[0]) === targetKey
+    ) {
+      return 'unknown[]';
+    }
+    return undefined;
+  }
+
+  private narrowedType(targetKey: string, path: readonly Node[], offset: number): string | undefined {
     for (let i = path.length - 1; i >= 0; i--) {
       const n = path[i];
       if (n.kind === 'If' && n.consequent.start <= offset && offset <= n.consequent.end) {
-        const test = n.test;
-        if (test.kind === 'Binary' && (test.op === '===' || test.op === '==')) {
-          if (test.left.kind === 'Unary' && test.left.op === 'typeof' && test.left.operand.kind === 'Ident' && test.left.operand.name === varName && test.right.kind === 'Literal' && test.right.type === 'string') {
-            return test.right.raw.slice(1, -1);
-          }
-        }
-        if (test.kind === 'Binary' && test.op === 'instanceof' && test.left.kind === 'Ident' && test.left.name === varName && test.right.kind === 'Ident') {
-          return test.right.name;
-        }
+        const hit = this.checkGuard(n.test, targetKey);
+        if (hit) return hit;
+      }
+      if (n.kind === 'Logical' && n.op === '&&' && n.right.start <= offset && offset <= n.right.end) {
+        const hit = this.checkGuard(n.left, targetKey);
+        if (hit) return hit;
       }
     }
     return undefined;
@@ -645,14 +775,9 @@ export class Service {
           if (found) return [found];
         }
       }
-      // Also check `declare module 'specifier'` namespace symbols (e.g. `node:fs`)
-      const nsFqn = `${imp.specifier}.${imp.imported}`;
-      const nsSyms = this.index.findFqn(nsFqn);
+      // Also check `declare module 'specifier'` namespace symbols (e.g. `node:fs`, `node:assert/strict`)
+      const nsSyms = this.findDeclaredModuleMember(imp.specifier, imp.imported);
       if (nsSyms.length > 0) return [...nsSyms];
-      if (!imp.specifier.startsWith('node:')) {
-        const nodeSyms = this.index.findFqn(`node:${imp.specifier}.${imp.imported}`);
-        if (nodeSyms.length > 0) return [...nodeSyms];
-      }
     }
 
     // 3. Global declarations (from `.d.ts` stubs or global scripts)
@@ -708,17 +833,19 @@ export class Service {
           return { syms: [...nsMember], range: { start: leaf.start, end: leaf.end } };
         }
       }
-      // Namespace import member: `fs.readFileSync`
+      // Namespace or default module import member: `fs.readFileSync`, `assert.strictEqual`
       if (parent.object.kind === 'Ident') {
         const nsName = parent.object.name;
-        const imp = doc.info.imports.find((i) => i.local === nsName && i.imported === '*');
+        const imp = doc.info.imports.find((i) => i.local === nsName && (i.imported === '*' || i.imported === 'default'));
         if (imp) {
-          const targetFiles = this.index.resolveModule(doc.info, imp.specifier);
-          for (const f of targetFiles) {
-            const sym = f.symbols.find((s) => s.name === leaf.name);
-            if (sym) return { syms: [sym], range: { start: leaf.start, end: leaf.end } };
+          if (imp.imported === '*') {
+            const targetFiles = this.index.resolveModule(doc.info, imp.specifier);
+            for (const f of targetFiles) {
+              const sym = f.symbols.find((s) => s.name === leaf.name);
+              if (sym) return { syms: [sym], range: { start: leaf.start, end: leaf.end } };
+            }
           }
-          const nsSyms = this.index.findFqn(`${imp.specifier}.${leaf.name}`);
+          const nsSyms = this.findDeclaredModuleMember(imp.specifier, leaf.name);
           if (nsSyms.length > 0) return { syms: [...nsSyms], range: { start: leaf.start, end: leaf.end } };
         }
         // Local object-literal property access: `const cfg = { port: 3000 }; cfg.port`
@@ -792,6 +919,11 @@ export class Service {
         const sym = resolved.syms[0];
         let effectiveSym = sym;
         let valueSuffix = '';
+        // On-demand return type inference for plain JS/MJS functions & methods without explicit `: ReturnType`
+        if ((sym.kind === 'function' || sym.kind === 'method') && !sym.type && sym.uri === doc.uri) {
+          const inferredRet = this.inferReturnType(doc, sym);
+          if (inferredRet) effectiveSym = { ...sym, type: inferredRet };
+        }
         // On-demand initializer type inference & literal preview for module-level `const`/`let`
         if ((sym.kind === 'constant' || sym.kind === 'variable') && sym.uri === doc.uri) {
           const declPath = pathAt(doc.program, sym.start);
@@ -898,10 +1030,17 @@ export class Service {
       };
     }
     if (leaf.kind === 'Ident') {
-      const nsImp = doc.info.imports.find((i) => i.local === leaf.name && i.imported === '*');
-      if (nsImp) {
+      const modImp = doc.info.imports.find((i) => i.local === leaf.name && (i.imported === '*' || i.imported === 'default'));
+      if (modImp) {
+        const sig = modImp.imported === '*'
+          ? `import * as ${leaf.name} from '${modImp.specifier}'`
+          : `import ${leaf.name} from '${modImp.specifier}'`;
+        const docsUrl = modImp.specifier.startsWith('node:')
+          ? `https://nodejs.org/api/${modImp.specifier.slice(5).split('/')[0]}.html`
+          : undefined;
         return {
-          signature: `import * as ${leaf.name} from '${nsImp.specifier}'`,
+          signature: sig,
+          docsUrl,
           range: { start: leaf.start, end: leaf.end },
         };
       }
@@ -1042,21 +1181,24 @@ export class Service {
           }
         }
       }
-      // Namespace import completion: `fs.`
+      // Namespace or default module import completion: `fs.`, `assert.`
       if (memberNode.object.kind === 'Ident') {
         const objName = memberNode.object.name;
-        const imp = doc.info.imports.find((i) => i.local === objName && i.imported === '*');
+        const imp = doc.info.imports.find((i) => i.local === objName && (i.imported === '*' || i.imported === 'default'));
         if (imp) {
-          for (const f of this.index.resolveModule(doc.info, imp.specifier)) {
-            for (const s of f.symbols) {
-              if (!s.exported || seen.has(s.name)) continue;
-              seen.add(s.name);
-              items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+          if (imp.imported === '*') {
+            for (const f of this.index.resolveModule(doc.info, imp.specifier)) {
+              for (const s of f.symbols) {
+                if (!s.exported || seen.has(s.name)) continue;
+                seen.add(s.name);
+                items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
+              }
             }
           }
           // `declare module 'node:...'`
+          const prefixes = nodeModulePrefixes(imp.specifier);
           for (const s of this.index.allTopLevel()) {
-            if ((s.fqn.startsWith(`${imp.specifier}.`) || s.fqn.startsWith(`node:${imp.specifier}.`)) && !seen.has(s.name)) {
+            if (prefixes.some((p) => s.fqn.startsWith(`${p}.`)) && !seen.has(s.name)) {
               seen.add(s.name);
               items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
             }
@@ -1167,9 +1309,26 @@ export class Service {
     } else if (call.callee.kind === 'Ident') {
       sym = this.resolveName(doc, call.callee.name)[0];
     } else if (call.callee.kind === 'Member' && !call.callee.computed && call.callee.property.kind === 'Ident') {
+      const propName = call.callee.property.name;
       const objType = this.inferExprType(doc, call.callee.object, path);
       const owner = objType ? this.resolveTypeSym(objType) : undefined;
-      sym = owner ? this.index.member(owner, call.callee.property.name) : undefined;
+      sym = owner ? this.index.member(owner, propName) : undefined;
+      if (!sym && call.callee.object.kind === 'Ident') {
+        const nsName = call.callee.object.name;
+        const imp = doc.info.imports.find((i) => i.local === nsName && (i.imported === '*' || i.imported === 'default'));
+        if (imp) {
+          if (imp.imported === '*') {
+            for (const f of this.index.resolveModule(doc.info, imp.specifier)) {
+              const found = f.symbols.find((s) => s.name === propName);
+              if (found) {
+                sym = found;
+                break;
+              }
+            }
+          }
+          if (!sym) sym = this.findDeclaredModuleMember(imp.specifier, propName)[0];
+        }
+      }
     }
     if (!sym?.params) return undefined;
 

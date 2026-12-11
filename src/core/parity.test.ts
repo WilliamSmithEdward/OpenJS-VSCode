@@ -368,6 +368,51 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(service.typeOfAt(doc, retWOff)?.name).toBe('Widget');
   });
 
+  it('hovers root-level .mjs relative imports, Node default imports (assert/strict, fs), inferred JS returns, and && guards', () => {
+    const index = new Index();
+    for (const file of ['es.d.ts', 'node.d.ts']) {
+      const stubSrc = readFileSync(join(__dirname, '..', '..', 'stubs', file), 'utf8');
+      index.set(openDoc(`file:///stubs/${file}`, stubSrc, file, '').info);
+    }
+
+    const helperSrc = [
+      `import { readFileSync, appendFileSync } from 'node:fs';`,
+      `import { isAbsolute, join } from 'node:path';`,
+      `export function readText(dir, name) {`,
+      `  return readFileSync(join(dir, name), 'utf8');`,
+      `}`,
+      `export function check(data) {`,
+      `  const text = readText('.', 'a.txt').trim();`,
+      `  appendFileSync('out.txt', text);`,
+      `  return isAbsolute(text) && Array.isArray(data.runs) && data.runs.length > 0;`,
+      `}`,
+    ].join('\n');
+    const testSrc = [
+      `import assert from 'node:assert/strict';`,
+      `import { readText } from './helper.mjs';`,
+      `const here = import.meta.url;`,
+      `assert.equal(readText('.', 'a.txt'), 'ok');`,
+    ].join('\n');
+
+    const helperDoc = openDoc('file:///helper.mjs', helperSrc, 'helper.mjs', 'helper');
+    const testDoc = openDoc('file:///helper.test.mjs', testSrc, 'helper.test.mjs', 'helper.test');
+    index.set(helperDoc.info);
+    index.set(testDoc.info);
+    const service = new Service(index);
+
+    expect(service.hover(helperDoc, helperSrc.indexOf('readText') + 1)?.signature).toBe('function readText(dir, name): string');
+    expect(service.hover(helperDoc, helperSrc.indexOf('.trim()') + 2)?.signature).toBe('(method) String.trim(): string');
+    expect(service.hover(helperDoc, helperSrc.indexOf('appendFileSync') + 1)?.signature).toContain('appendFileSync');
+    expect(service.hover(helperDoc, helperSrc.indexOf('isAbsolute') + 1)?.signature).toContain('isAbsolute');
+    expect(service.hover(helperDoc, helperSrc.indexOf('data.runs.length') + 'data.runs.'.length + 1)?.signature).toContain('Array.length: number');
+
+    expect(service.hover(testDoc, testSrc.indexOf('readText') + 1)?.signature).toBe('function readText(dir, name)');
+    expect(service.hover(testDoc, testSrc.indexOf('import.meta.url') + 'import.meta.'.length + 1)?.signature).toContain('ImportMeta.url: string');
+    expect(service.hover(testDoc, testSrc.indexOf('assert.equal') + 1)?.signature).toBe("import assert from 'node:assert/strict'");
+    expect(service.hover(testDoc, testSrc.indexOf('equal(') + 1)?.signature).toContain('function equal');
+    expect(service.signatureHelp(testDoc, testSrc.indexOf('assert.equal(') + 'assert.equal('.length)?.params.length).toBeGreaterThanOrEqual(2);
+  });
+
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
     const stubsDir = join(__dirname, '..', '..', 'stubs');
     for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {
