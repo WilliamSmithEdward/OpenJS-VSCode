@@ -159,14 +159,26 @@ export class Index {
       else this.modules.delete(info.moduleKey);
     }
 
-    const removeSym = (sym: Sym): void => {
-      const fqnList = this.byFqn.get(sym.fqn)?.filter((s) => s.uri !== uri);
-      if (fqnList?.length) this.byFqn.set(sym.fqn, fqnList);
-      else this.byFqn.delete(sym.fqn);
+    const seenFqn = new Set<string>();
+    const seenShort = new Set<string>();
+    const modPrefixes = new Set<string>();
+    const globalChars = new Set<string>();
+    const exportChars = new Set<string>();
 
-      const shortList = this.byShort.get(sym.name)?.filter((s) => s.uri !== uri);
-      if (shortList?.length) this.byShort.set(sym.name, shortList);
-      else this.byShort.delete(sym.name);
+    const removeSym = (sym: Sym): void => {
+      if (!seenFqn.has(sym.fqn)) {
+        seenFqn.add(sym.fqn);
+        const fqnList = this.byFqn.get(sym.fqn)?.filter((s) => s.uri !== uri);
+        if (fqnList?.length) this.byFqn.set(sym.fqn, fqnList);
+        else this.byFqn.delete(sym.fqn);
+      }
+
+      if (!seenShort.has(sym.name)) {
+        seenShort.add(sym.name);
+        const shortList = this.byShort.get(sym.name)?.filter((s) => s.uri !== uri);
+        if (shortList?.length) this.byShort.set(sym.name, shortList);
+        else this.byShort.delete(sym.name);
+      }
 
       if (sym.deprecated) {
         const nextCount = (this.deprecatedCounts.get(sym.name) ?? 1) - 1;
@@ -183,23 +195,28 @@ export class Index {
       this._symbolCount--;
       const dot = sym.fqn.lastIndexOf('.');
       if (info.isDts && dot > 0) {
-        const modPrefix = sym.fqn.slice(0, dot);
-        const list = this.byModulePrefix.get(modPrefix)?.filter((s) => s.uri !== uri);
-        if (list?.length) this.byModulePrefix.set(modPrefix, list);
-        else this.byModulePrefix.delete(modPrefix);
+        modPrefixes.add(sym.fqn.slice(0, dot));
       }
       const ch = sym.name[0]?.toLowerCase();
       if (ch) {
-        if (info.isDts && !sym.fqn.includes(':')) {
-          const g = this.globalsByChar.get(ch)?.filter((s) => s.uri !== uri);
-          if (g?.length) this.globalsByChar.set(ch, g);
-          else this.globalsByChar.delete(ch);
-        } else if (sym.exported && !info.isDts && info.moduleKey) {
-          const e = this.exportsByChar.get(ch)?.filter((s) => s.uri !== uri);
-          if (e?.length) this.exportsByChar.set(ch, e);
-          else this.exportsByChar.delete(ch);
-        }
+        if (info.isDts && !sym.fqn.includes(':')) globalChars.add(ch);
+        else if (sym.exported && !info.isDts && info.moduleKey) exportChars.add(ch);
       }
+    }
+    for (const modPrefix of modPrefixes) {
+      const list = this.byModulePrefix.get(modPrefix)?.filter((s) => s.uri !== uri);
+      if (list?.length) this.byModulePrefix.set(modPrefix, list);
+      else this.byModulePrefix.delete(modPrefix);
+    }
+    for (const ch of globalChars) {
+      const g = this.globalsByChar.get(ch)?.filter((s) => s.uri !== uri);
+      if (g?.length) this.globalsByChar.set(ch, g);
+      else this.globalsByChar.delete(ch);
+    }
+    for (const ch of exportChars) {
+      const e = this.exportsByChar.get(ch)?.filter((s) => s.uri !== uri);
+      if (e?.length) this.exportsByChar.set(ch, e);
+      else this.exportsByChar.delete(ch);
     }
     for (const key of new Set(info.keys.map((u) => `${u.kind}:${u.name}`))) {
       const rest = this.keyTable.get(key)?.filter((e) => e.uri !== uri);

@@ -20,6 +20,25 @@ export interface DocNotes {
   examples?: string[];
 }
 
+function extractBracedType(input: string): { type?: string; rest: string } {
+  if (!input.startsWith('{')) return { rest: input };
+  let depth = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    if (ch === 123) depth++;
+    else if (ch === 125) {
+      depth--;
+      if (depth === 0) {
+        return {
+          type: input.slice(1, i).trim() || undefined,
+          rest: input.slice(i + 1).trim(),
+        };
+      }
+    }
+  }
+  return { rest: input };
+}
+
 export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
   if (!raw) return undefined;
   let body = raw.trim();
@@ -57,29 +76,26 @@ export function parseJsDoc(raw: string | undefined): DocNotes | undefined {
 
       if (currentTag === 'param' || currentTag === 'arg' || currentTag === 'argument') {
         // `@param {Type} [name] - description` or `@param name - description`
-        const m = /^(?:\{([^}]+)\}\s+)?\[?([\w.$]+)(?:=[^\]]*)?\]?(?:\s*[-–:]\s*|\s+)?(.*)$/.exec(rest);
+        const { type: pType, rest: afterType } = extractBracedType(rest);
+        const m = /^\[?([\w.$]+)(?:=[^\]]*)?\]?(?:\s*[-–:]\s*|\s+)?(.*)$/.exec(afterType);
         if (m) {
-          const [, pType, pName, pDesc] = m;
+          const [, pName, pDesc] = m;
           currentKey = pName;
-          if (pType) paramTypes[pName] = pType.trim();
+          if (pType) paramTypes[pName] = pType;
           if (pDesc) params[pName] = pDesc.trim();
         }
       } else if (currentTag === 'returns' || currentTag === 'return') {
-        const m = /^(?:\{([^}]+)\}\s*)?(.*)$/.exec(rest);
-        if (m) {
-          if (m[1]) returnType = m[1].trim();
-          if (m[2]) returns = m[2].trim();
-        }
+        const { type: rType, rest: afterType } = extractBracedType(rest);
+        if (rType) returnType = rType;
+        if (afterType) returns = afterType;
       } else if (currentTag === 'throws' || currentTag === 'exception') {
-        const m = /^(?:\{([^}]+)\}\s*)?(.*)$/.exec(rest);
-        if (m) {
-          throws.push({ type: (m[1] ?? 'Error').trim(), text: (m[2] ?? '').trim() });
-        }
+        const { type: tType, rest: afterType } = extractBracedType(rest);
+        throws.push({ type: tType ?? 'Error', text: afterType });
       } else if (currentTag === 'deprecated') {
         deprecated = rest || true;
       } else if (currentTag === 'type') {
-        const m = /^\{([^}]+)\}/.exec(rest);
-        if (m) type = m[1].trim();
+        const { type: parsedType } = extractBracedType(rest);
+        if (parsedType) type = parsedType;
       } else if (currentTag === 'template') {
         for (const name of rest.split(',').map((s) => s.trim().split(/\s+/)[0]).filter(Boolean)) {
           templates.push(name);
