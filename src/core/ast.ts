@@ -865,34 +865,62 @@ export function walk(root: Node, visit: (node: Node) => boolean | void): void {
 }
 
 /**
+ * Pre-order depth-first traversal maintaining the ancestor path stack in O(1)
+ * per node (avoiding quadratic `pathAt(root, node.start)` calls inside walks).
+ */
+export function walkWithPath(root: Node, visit: (node: Node, path: readonly Node[]) => boolean | void): void {
+  const stack: Node[] = [];
+  const step = (node: Node): void => {
+    stack.push(node);
+    if (visit(node, stack) !== false) {
+      eachChild(node, step);
+    }
+    stack.pop();
+  };
+  step(root);
+}
+
+function bsearchSpan<T extends Span>(list: readonly T[], offset: number): T | undefined {
+  let low = 0;
+  let high = list.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const item = list[mid];
+    if (offset < item.start) {
+      high = mid - 1;
+    } else if (offset > item.end) {
+      low = mid + 1;
+    } else {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Returns the path of AST nodes from `root` down to the innermost node covering
- * `offset`. Uses binary search on large statement lists so lookups are O(log n).
+ * `offset`. Uses binary search on large statement/member/property lists so lookups are O(log n).
  */
 export function pathAt(root: Node, offset: number): Node[] {
   const path: Node[] = [];
   let current: Node | undefined = root;
   while (current) {
     path.push(current);
-    // Fast binary search for Program / Block statement lists.
+    // Fast O(log n) binary search for large Program / Block / Object / Class member lists.
     if ((current.kind === 'Program' || current.kind === 'Block') && current.body.length > 16) {
-      const list = current.body;
-      let low = 0;
-      let high = list.length - 1;
-      let found: Node | undefined;
-      while (low <= high) {
-        const mid = (low + high) >> 1;
-        const item = list[mid];
-        if (offset < item.start) {
-          high = mid - 1;
-        } else if (offset > item.end) {
-          low = mid + 1;
-        } else {
-          found = item;
-          break;
-        }
-      }
-      current = found;
+      current = bsearchSpan(current.body, offset);
       continue;
+    }
+    if (current.kind === 'Object' && current.props.length > 16) {
+      current = bsearchSpan(current.props, offset);
+      continue;
+    }
+    if ((current.kind === 'ClassDecl' || current.kind === 'ClassExpr') && current.members.length > 16) {
+      const m: Node | undefined = bsearchSpan(current.members, offset);
+      if (m) {
+        current = m;
+        continue;
+      }
     }
     let next: Node | undefined;
     eachChild(current, (child) => {

@@ -60,7 +60,8 @@ export function folds(doc: Doc): FoldRange[] {
       node.kind === 'JsxElement' || node.kind === 'JsxFragment' ||
       (node.kind === 'Literal' && node.type === 'template')
     ) {
-      if (doc.src.slice(node.start, node.end).includes('\n')) {
+      const nl = doc.src.indexOf('\n', node.start);
+      if (nl >= 0 && nl < node.end) {
         out.push({ start: node.start, end: node.end });
       }
     }

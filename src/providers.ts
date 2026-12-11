@@ -18,7 +18,7 @@ import { scanStimulusTemplate, stimulusIdentifier } from './core/stimulus';
 import type { Sym, SymKind } from './core/symbols';
 import { versionErrors } from './core/versions';
 import type { Tools } from './tools';
-import { JS_TS_LANGS, rangeOf, type Workspace } from './workspace';
+import { isJsTsDocument, rangeOf, type Workspace } from './workspace';
 
 const WORKSPACE_CHECK_DELAY_MS = 1500;
 const WORKSPACE_CHECK_SLICE_MS = 16;
@@ -159,7 +159,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const refresh = (editor: vscode.TextEditor): void => {
-    if (!JS_TS_LANGS.has(editor.document.languageId)) return;
+    if (!isJsTsDocument(editor.document)) return;
     const keywords = vscode.workspace.getConfiguration('openjs.todo', editor.document.uri)
       .get<string[]>('keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
     const doc = workspace.doc(editor.document);
@@ -276,7 +276,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   };
 
   const checkDocument = (document: vscode.TextDocument): void => {
-    if (!JS_TS_LANGS.has(document.languageId)) return;
+    if (!isJsTsDocument(document)) return;
     if (!workspace.isIndexable(document.uri)) {
       diagnostics.delete(document.uri);
       cachedProblems.delete(document.uri.toString());
@@ -424,8 +424,12 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     vscode.workspace.onDidOpenTextDocument(checkDocument),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCheck(e.document)),
     vscode.workspace.onDidCloseTextDocument((doc) => {
+      const key = doc.uri.toString();
+      clearTimeout(timers.get(key));
+      timers.delete(key);
       if (vscode.workspace.getConfiguration('openjs.diagnostics').get<string>('scope', 'open') !== 'workspace') {
         diagnostics.delete(doc.uri);
+        cachedProblems.delete(key);
       }
     }),
 
@@ -826,13 +830,13 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       provideInlayHints(document, range) {
         const doc = workspace.doc(document);
         const cfg = vscode.workspace.getConfiguration('openjs.inlayHints', document.uri);
+        const startOff = document.offsetAt(range.start);
+        const endOff = document.offsetAt(range.end);
         const hints = service.inlayHints(doc, {
           parameterNames: cfg.get<'none' | 'literals' | 'all'>('parameterNames', 'literals'),
           variableTypes: cfg.get<boolean>('variableTypes', false),
           returnTypes: cfg.get<boolean>('returnTypes', false),
-        });
-        const startOff = document.offsetAt(range.start);
-        const endOff = document.offsetAt(range.end);
+        }, { start: startOff, end: endOff });
         return hints
           .filter((h) => h.offset >= startOff && h.offset <= endOff)
           .map((h) => {
@@ -1036,7 +1040,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     // Organize Imports command
     vscode.commands.registerCommand('openjs.organizeImports', async () => {
       const editor = vscode.window.activeTextEditor;
-      if (!editor || !JS_TS_LANGS.has(editor.document.languageId)) return;
+      if (!editor || !isJsTsDocument(editor.document)) return;
       const doc = workspace.doc(editor.document);
       const problems = runChecks(doc, service);
       const unused = new Set(problems.filter((p) => p.code === 'unused-import').map((p) => doc.src.slice(p.start, p.end)));
