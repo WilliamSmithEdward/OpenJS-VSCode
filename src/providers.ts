@@ -395,7 +395,11 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     return locations;
   };
 
-  const allReferences = async (document: vscode.TextDocument, position: vscode.Position): Promise<vscode.Location[]> => {
+  const allReferences = async (
+    document: vscode.TextDocument,
+    position: vscode.Position,
+    includeDeclaration = true,
+  ): Promise<vscode.Location[]> => {
     const doc = workspace.doc(document);
     const offset = document.offsetAt(position);
     const resolved = service.resolve(doc, offset);
@@ -403,11 +407,12 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
     if (resolved.local) {
       return service.referencesInDoc(doc, resolved.local.name, resolved.local.scopeNode)
+        .filter((r) => includeDeclaration || r.start !== resolved.local!.start || r.end !== resolved.local!.end)
         .map((r) => new vscode.Location(document.uri, rangeOf(doc, r)));
     }
     const sym = resolved.syms[0];
     if (!sym) return [];
-    return referencesForSym(sym, true);
+    return referencesForSym(sym, includeDeclaration);
   };
 
   const disposables: vscode.Disposable[] = [
@@ -643,7 +648,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
     // Find All References
     vscode.languages.registerReferenceProvider(SELECTOR, {
-      provideReferences: (document, position) => allReferences(document, position),
+      provideReferences: (document, position, context) => allReferences(document, position, context.includeDeclaration),
     }),
 
     // Document Highlight (Read vs Write classification)
@@ -703,9 +708,11 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           byCallee.set(c.callee.fqn, entry);
         }
         const out: vscode.CallHierarchyOutgoingCall[] = [];
-        for (const { sym: callee, ranges } of byCallee.values()) {
-          const calleeDoc = await workspace.docAt(callee.uri);
-          if (calleeDoc) out.push(new vscode.CallHierarchyOutgoingCall(callItem(calleeDoc, callee), ranges));
+        const entries = [...byCallee.values()];
+        const calleeDocs = await Promise.all(entries.map(({ sym: callee }) => workspace.docAt(callee.uri)));
+        for (let i = 0; i < entries.length; i++) {
+          const calleeDoc = calleeDocs[i];
+          if (calleeDoc) out.push(new vscode.CallHierarchyOutgoingCall(callItem(calleeDoc, entries[i].sym), entries[i].ranges));
         }
         return out;
       },
@@ -713,18 +720,21 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         const sym = callables.get(item);
         if (!sym) return [];
         const out: vscode.CallHierarchyIncomingCall[] = [];
-        for (const uri of workspace.candidateUris(sym.name)) {
-          const doc = await workspace.docAt(uri);
-          if (!doc) continue;
-          const byCaller = new Map<string, { caller?: Sym; ranges: vscode.Range[] }>();
-          for (const c of service.incomingCalls(doc, sym)) {
-            const key = c.caller?.fqn ?? '<module>';
-            const entry = byCaller.get(key) ?? { caller: c.caller, ranges: [] };
-            entry.ranges.push(rangeOf(doc, c.span));
-            byCaller.set(key, entry);
-          }
-          for (const { caller, ranges } of byCaller.values()) {
-            out.push(new vscode.CallHierarchyIncomingCall(callItem(doc, caller), ranges));
+        const candidateUris = workspace.candidateUris(sym.name);
+        for (let i = 0; i < candidateUris.length; i += 32) {
+          const docs = await Promise.all(candidateUris.slice(i, i + 32).map((uri) => workspace.docAt(uri)));
+          for (const doc of docs) {
+            if (!doc) continue;
+            const byCaller = new Map<string, { caller?: Sym; ranges: vscode.Range[] }>();
+            for (const c of service.incomingCalls(doc, sym)) {
+              const key = c.caller?.fqn ?? '<module>';
+              const entry = byCaller.get(key) ?? { caller: c.caller, ranges: [] };
+              entry.ranges.push(rangeOf(doc, c.span));
+              byCaller.set(key, entry);
+            }
+            for (const { caller, ranges } of byCaller.values()) {
+              out.push(new vscode.CallHierarchyIncomingCall(callItem(doc, caller), ranges));
+            }
           }
         }
         return out;
@@ -741,9 +751,17 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         return rangeOf(doc, resolved.range);
       },
       async provideRenameEdits(document, position, newName) {
-        const locs = await allReferences(document, position);
+        if (!/^#?[A-Za-z_$][\w$]*$/.test(newName)) return undefined;
+        const doc = workspace.doc(document);
+        const resolved = service.resolve(doc, document.offsetAt(position));
+        const isClass = resolved?.syms[0]?.kind === 'class';
+        const locs = await allReferences(document, position, true);
         const edit = new vscode.WorkspaceEdit();
-        for (const loc of locs) edit.replace(loc.uri, loc.range, newName);
+        for (const loc of locs) {
+          // Do not replace kebab-case Stimulus controller identifiers in HTML templates with a PascalCase class name.
+          if (isClass && !/\.[cm]?[jt]sx?$/i.test(loc.uri.path)) continue;
+          edit.replace(loc.uri, loc.range, newName);
+        }
         return edit;
       },
     }),
@@ -760,9 +778,8 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           if (!el) return undefined;
           const tagName = doc.src.slice(el.tag.start, el.tag.end);
           if (!tagName || !/^[A-Za-z_$][\w$.:-]*$/.test(tagName)) return undefined;
-          const tail = doc.src.slice(el.start, el.end);
           const closeSuffix = `</${tagName}>`;
-          if (!tail.endsWith(closeSuffix)) return undefined;
+          if (!doc.src.startsWith(closeSuffix, el.end - closeSuffix.length)) return undefined;
           const closeStart = el.end - tagName.length - 1;
           const closeEnd = el.end - 1;
           const onOpen = offset >= el.tag.start && offset <= el.tag.end;
@@ -800,10 +817,11 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       async provideWorkspaceSymbols(query) {
         workspace.flush();
         const syms = service.workspaceSymbols(query);
+        const locs = await Promise.all(syms.map(locationOf));
         const out: vscode.SymbolInformation[] = [];
-        for (const sym of syms) {
-          const loc = await locationOf(sym);
-          if (loc) out.push(new vscode.SymbolInformation(sym.name, KINDS[sym.kind][0], sym.container ?? '', loc));
+        for (let i = 0; i < syms.length; i++) {
+          const loc = locs[i];
+          if (loc) out.push(new vscode.SymbolInformation(syms[i].name, KINDS[syms[i].kind][0], syms[i].container ?? '', loc));
         }
         return out;
       },

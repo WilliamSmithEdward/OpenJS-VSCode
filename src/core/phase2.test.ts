@@ -16,6 +16,15 @@ describe('Phase 2: diagnostics, actions, format, paste, move, frameworks', () =>
     expect(cErrs.some((e) => e.message.includes('return'))).toBe(true);
     expect(cErrs.some((e) => e.message.includes('const'))).toBe(true);
 
+    const badAwait = openDoc(
+      'file:///await.ts',
+      `function f(a = await get()) { switch (await x) { case await y: break; } for await (const item of list) {} }`,
+      'await.ts',
+      'await',
+    );
+    const awaitErrs = compileErrors(badAwait.program);
+    expect(awaitErrs.filter((e) => e.message.includes('await')).length).toBe(4);
+
     const modern = openDoc('file:///b.ts', 'const a = obj?.x ?? 1;', 'b.ts', 'b');
     const vErrs = versionErrors(modern.program, 'ES2019');
     expect(vErrs.length).toBeGreaterThanOrEqual(2);

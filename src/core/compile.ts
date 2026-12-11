@@ -34,6 +34,7 @@ export function compileErrors(program: Program): CompileError[] {
         }
         break;
       case 'Switch': {
+        visit(node.discriminant, inFn, inLoop, inSwitch, inAsync);
         let defaultCount = 0;
         for (const c of node.cases) {
           if (!c.test) {
@@ -41,6 +42,8 @@ export function compileErrors(program: Program): CompileError[] {
             if (defaultCount > 1) {
               errors.push({ message: "More than one 'default' clause in switch statement", start: c.start, end: c.start + 7 });
             }
+          } else {
+            visit(c.test, inFn, inLoop, inSwitch, inAsync);
           }
         }
         for (const c of node.cases) {
@@ -63,6 +66,9 @@ export function compileErrors(program: Program): CompileError[] {
       case 'ArrowFunction':
       case 'MethodDef': {
         const nextAsync = Boolean(node.async);
+        for (const p of node.params) {
+          if (p.default) visit(p.default, true, false, false, nextAsync);
+        }
         if ('body' in node && node.body) {
           visit(node.body, true, false, false, nextAsync);
         }
@@ -75,6 +81,9 @@ export function compileErrors(program: Program): CompileError[] {
         return;
       case 'ForIn':
       case 'ForOf':
+        if (node.kind === 'ForOf' && node.await && inFn && !inAsync) {
+          errors.push({ message: "'for await' is only valid in async functions and top-level modules", start: node.start, end: node.start + 9 });
+        }
         // `for (const x of arr)` has no initializer on the `const`, which is valid!
         visit(node.right, inFn, inLoop, inSwitch, inAsync);
         visit(node.body, inFn, true, inSwitch, inAsync);
