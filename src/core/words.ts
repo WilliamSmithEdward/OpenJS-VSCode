@@ -50,8 +50,10 @@ export function wordFilter(src: string): Uint32Array {
 }
 
 export function mayMention(filter: Uint32Array, word: string): boolean {
+  const clean = word.startsWith('#') ? word.slice(1) : word;
+  if (!clean) return false;
   const mask = filter.length * 32 - 1;
-  const hash = hashOf(word);
+  const hash = hashOf(clean);
   const other = second(hash);
   return (filter[(hash & mask) >>> 5] & (1 << (hash & 31))) !== 0 && (filter[(other & mask) >>> 5] & (1 << (other & 31))) !== 0;
 }

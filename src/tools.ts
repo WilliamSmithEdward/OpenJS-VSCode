@@ -21,7 +21,11 @@ const ANALYZERS: AnalyzerSpec[] = [
   {
     id: 'eslint',
     bin: 'eslint',
-    configFiles: ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', '.eslintrc.json', '.eslintrc.js'],
+    configFiles: [
+      'eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs',
+      'eslint.config.ts', 'eslint.config.mts', 'eslint.config.cts',
+      '.eslintrc.json', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.yml', '.eslintrc.yaml',
+    ],
     args: (file) => ['--format', 'json', ...(file ? [file] : ['.'])],
     parse: parseEslintJson,
   },
