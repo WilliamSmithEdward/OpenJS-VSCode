@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { parseBiomeJson, parseEslintJson, parseOxlintJson, parseTscOutput, type ExternalDiagnostic } from './core/tools';
-import { JS_TS_LANGS } from './workspace';
+import { isJsTsDocument } from './workspace';
 
 interface AnalyzerSpec {
   id: 'eslint' | 'biome' | 'oxlint' | 'tsc';
@@ -153,7 +153,7 @@ export function registerTools(log: vscode.LogOutputChannel): Tools {
     disposables: [
       collection,
       vscode.workspace.onDidSaveTextDocument(async (doc) => {
-        if (!vscode.workspace.isTrusted || !JS_TS_LANGS.has(doc.languageId)) return;
+        if (!vscode.workspace.isTrusted || !isJsTsDocument(doc)) return;
         const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
         if (!folder) return;
         const all: ExternalDiagnostic[] = [];

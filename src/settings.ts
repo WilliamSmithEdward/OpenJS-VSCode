@@ -18,6 +18,7 @@ const DIAGNOSTIC_CODES = [
   'unused-variable',
   'unreachable',
   'duplicate-key',
+  'duplicate-case',
   'self-compare',
   'deprecated',
   'too-few-arguments',
