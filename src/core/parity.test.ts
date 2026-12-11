@@ -16,7 +16,7 @@ import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson, parseEslintJson } from './tools';
-import { extractPackageTypesEntry } from './tsconfig';
+import { extractPackageTypesEntry, findPackageJsonScripts } from './tsconfig';
 import { versionErrors } from './versions';
 import { mayMention, wordFilter } from './words';
 
@@ -602,6 +602,52 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
       expect(winRe.test('file:///f:/GitHub/app.ts')).toBe(true);
       expect(winRe.test('file:///F:/GitHub/app.ts')).toBe(true);
     }
+  });
+
+  it('finds package.json scripts past brace globs, links require(), preserves ESM extensions on move, and skips property keys on paste', () => {
+    const pkgSrc = JSON.stringify({
+      name: 'demo',
+      scripts: {
+        lint: `eslint '**/*.{js,ts}'`,
+        build: `esbuild --define:CFG='{"a":1}'`,
+        test: 'vitest run',
+      },
+    }, null, 2);
+    const scripts = findPackageJsonScripts(pkgSrc);
+    expect(scripts.map((s) => s.name)).toEqual(['lint', 'build', 'test']);
+    expect(pkgSrc.slice(scripts[2].offset, scripts[2].offset + 6)).toBe('"test"');
+
+    const cjsDoc = openDoc(
+      'file:///src/app.cjs',
+      `const lib = require('./old');\nimport { x } from './old.mjs';\n`,
+      'src/app.cjs',
+      'src/app',
+    );
+    expect(importLinks(cjsDoc).map((l) => l.specifier)).toEqual(['./old', './old.mjs']);
+
+    const moveEdits = moveImportEdits(cjsDoc, 'src/old.mjs', 'src/sub/new.mjs');
+    expect(moveEdits.map((e) => e.text)).toEqual([`'./sub/new'`, `'./sub/new.mjs'`]);
+
+    const index = new Index();
+    const libDoc = openDoc(
+      'file:///src/lib.ts',
+      `export const foo = 1;\nexport const bar = 2;\nexport const baz = 3;\n`,
+      'src/lib.ts',
+      'src/lib',
+    );
+    const fromDoc = openDoc(
+      'file:///src/from.ts',
+      `import { foo, bar, baz } from './lib';\nexport const x = foo + bar + baz;\n`,
+      'src/from.ts',
+      'src/from',
+    );
+    const toDoc = openDoc('file:///src/to.ts', `const obj = { foo: 1 };\n`, 'src/to.ts', 'src/to');
+    index.set(libDoc.info);
+    index.set(fromDoc.info);
+    index.set(toDoc.info);
+    const service = new Service(index);
+    const pasteEdits = pasteImportEdits(fromDoc, `const y = obj.foo + ({ foo: bar, baz }).baz;`, toDoc, service);
+    expect(pasteEdits[0]?.text).toBe(`import { bar, baz } from './lib';\n`);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

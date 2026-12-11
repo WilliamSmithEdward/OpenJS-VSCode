@@ -8,6 +8,19 @@ import { importLinks } from './ranges';
 import { relativeImportSpecifier, type Doc } from './service';
 import { normalizeModulePath, resolveSpecifierCandidates, type TsConfig } from './tsconfig';
 
+const EXPLICIT_EXT_RE = /(\.[cm]?[jt]sx?)$/i;
+
+function withPreservedExt(nextSpec: string, originalSpec: string): string {
+  const extMatch = EXPLICIT_EXT_RE.exec(originalSpec);
+  if (!extMatch) return nextSpec;
+  const ext = extMatch[1];
+  if (nextSpec.endsWith(ext)) return nextSpec;
+  if (/\/index\.[cm]?[jt]sx?$/i.test(originalSpec) && !nextSpec.endsWith('/index')) {
+    return `${nextSpec}/index${ext}`;
+  }
+  return `${nextSpec}${ext}`;
+}
+
 export function moveImportEdits(
   doc: Doc,
   oldRelPath: string,
@@ -28,7 +41,7 @@ export function moveImportEdits(
       if (!link.specifier.startsWith('.')) continue;
       const targetKey = resolveSpecifierCandidates(oldRelPath, link.specifier, tsconfig)[0];
       if (!targetKey || targetKey === oldKey) continue;
-      const nextSpec = relativeImportSpecifier(newRelPath, `${targetKey}.ts`);
+      const nextSpec = withPreservedExt(relativeImportSpecifier(newRelPath, `${targetKey}.ts`), link.specifier);
       if (nextSpec !== link.specifier) {
         edits.push({ start: quoteStart, end: quoteEnd, text: `${quote}${nextSpec}${quote}` });
       }
@@ -36,7 +49,7 @@ export function moveImportEdits(
     }
     const candidates = resolveSpecifierCandidates(doc.info.relPath, link.specifier, tsconfig);
     if (candidates.includes(oldKey)) {
-      const nextSpec = relativeImportSpecifier(doc.info.relPath, newRelPath);
+      const nextSpec = withPreservedExt(relativeImportSpecifier(doc.info.relPath, newRelPath), link.specifier);
       if (nextSpec !== link.specifier) {
         edits.push({ start: quoteStart, end: quoteEnd, text: `${quote}${nextSpec}${quote}` });
       }

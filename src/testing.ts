@@ -43,12 +43,23 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
   };
 
   const refreshAll = async (): Promise<void> => {
+    const active = new Set<string>();
+    const uris: vscode.Uri[] = [];
     for (const uri of workspace.index.files.keys()) {
       if (workspace.isStub(uri)) continue;
       const parsed = vscode.Uri.parse(uri);
       if (parsed.scheme === 'file' && isTestFilePath(parsed.fsPath)) {
-        await refreshFile(parsed);
+        active.add(uri);
+        uris.push(parsed);
       }
+    }
+    const stale: string[] = [];
+    controller.items.forEach((item) => {
+      if (!active.has(item.id)) stale.push(item.id);
+    });
+    for (const id of stale) controller.items.delete(id);
+    for (let i = 0; i < uris.length; i += 32) {
+      await Promise.all(uris.slice(i, i + 32).map(refreshFile));
     }
   };
 
@@ -62,18 +73,18 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
     return out;
   };
 
-  const resolveRunner = (cwd: string, mode: Mode): [string, string[]] => {
+  const resolveRunner = (cwd: string, mode: Mode): { kind: 'custom' | 'vitest' | 'jest' | 'node'; cmd: string; args: string[] } => {
     const custom = vscode.workspace.getConfiguration('openjs.test').get<string>('command', '').trim();
     if (custom) {
       const parts = custom.split(/\s+/);
-      return [parts[0], parts.slice(1)];
+      return { kind: 'custom', cmd: parts[0], args: parts.slice(1) };
     }
     const binExt = process.platform === 'win32' ? '.cmd' : '';
     const vitest = join(cwd, 'node_modules', '.bin', `vitest${binExt}`);
-    if (existsSync(vitest)) return [vitest, mode === 'coverage' ? ['run', '--reporter=json', '--coverage'] : ['run', '--reporter=json']];
+    if (existsSync(vitest)) return { kind: 'vitest', cmd: vitest, args: mode === 'coverage' ? ['run', '--reporter=json', '--coverage'] : ['run', '--reporter=json'] };
     const jest = join(cwd, 'node_modules', '.bin', `jest${binExt}`);
-    if (existsSync(jest)) return [jest, mode === 'coverage' ? ['--json', '--coverage'] : ['--json']];
-    return [nodeExecutable(), mode === 'coverage' ? ['--test', '--experimental-test-coverage', '--test-reporter=tap'] : ['--test', '--test-reporter=tap']];
+    if (existsSync(jest)) return { kind: 'jest', cmd: jest, args: mode === 'coverage' ? ['--json', '--coverage'] : ['--json'] };
+    return { kind: 'node', cmd: nodeExecutable(), args: mode === 'coverage' ? ['--test', '--experimental-test-coverage', '--test-reporter=tap'] : ['--test', '--test-reporter=tap'] };
   };
 
   const runHandler = async (request: vscode.TestRunRequest, token: vscode.CancellationToken, mode: Mode): Promise<void> => {
@@ -128,15 +139,23 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
       return;
     }
 
-    const [cmd, baseArgs] = resolveRunner(cwd, mode);
+    const runner = resolveRunner(cwd, mode);
     for (const root of roots) {
       if (token.isCancellationRequested) break;
       const rootLeaves = collectLeaves([root]);
       rootLeaves.forEach((i) => run.started(i));
       const filePath = root.uri?.fsPath;
-      const args = filePath ? [...baseArgs, filePath] : baseArgs;
+      const args = [...runner.args];
+      if (root.id.includes('::')) {
+        if (runner.kind === 'vitest' || runner.kind === 'jest') {
+          args.push('-t', root.label);
+        } else if (runner.kind === 'node') {
+          args.push(`--test-name-pattern=${root.label}`);
+        }
+      }
+      if (filePath) args.push(filePath);
       const res = await new Promise<{ ok: boolean; stdout: string }>((resolve) => {
-        const proc = spawn(cmd, args, { cwd, shell: process.platform === 'win32' && cmd.endsWith('.cmd') });
+        const proc = spawn(runner.cmd, args, { cwd, shell: process.platform === 'win32' && runner.cmd.endsWith('.cmd') });
         const chunks: Buffer[] = [];
         const cancel = token.onCancellationRequested(() => proc.kill());
         proc.stdout?.on('data', (d: Buffer) => {
