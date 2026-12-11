@@ -1003,36 +1003,55 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
     // Code Actions (quick fixes, refactorings, Organize Imports, Fix All)
     vscode.languages.registerCodeActionsProvider(SELECTOR, {
-      provideCodeActions(document, range) {
+      provideCodeActions(document, range, context) {
         const doc = workspace.doc(document);
         const problems = cachedProblems.get(document.uri.toString()) ?? runChecks(doc, service);
         const span = { start: document.offsetAt(range.start), end: document.offsetAt(range.end) };
+        const only = context.only;
+        const wantsQuickOrRefactor = !only ||
+          only.contains(vscode.CodeActionKind.QuickFix) ||
+          only.contains(vscode.CodeActionKind.Refactor) ||
+          vscode.CodeActionKind.QuickFix.contains(only) ||
+          vscode.CodeActionKind.Refactor.contains(only);
+        const wantsOrganize = !only ||
+          only.contains(vscode.CodeActionKind.SourceOrganizeImports) ||
+          vscode.CodeActionKind.SourceOrganizeImports.contains(only);
+        const fixAllKind = vscode.CodeActionKind.SourceFixAll.append('openjs');
+        const wantsFixAll = !only ||
+          only.contains(fixAllKind) ||
+          fixAllKind.contains(only);
         const result: vscode.CodeAction[] = [];
 
-        for (const a of codeActions(doc, span, problems, service)) {
-          const kind = a.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.Refactor;
-          const act = new vscode.CodeAction(a.title, kind);
-          act.isPreferred = a.isPreferred;
-          act.edit = new vscode.WorkspaceEdit();
-          for (const e of a.edits) act.edit.replace(document.uri, rangeOf(doc, e), e.text);
-          result.push(act);
+        if (wantsQuickOrRefactor) {
+          for (const a of codeActions(doc, span, problems, service)) {
+            const kind = a.kind === 'quickfix' ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.Refactor;
+            const act = new vscode.CodeAction(a.title, kind);
+            act.isPreferred = a.isPreferred;
+            act.edit = new vscode.WorkspaceEdit();
+            for (const e of a.edits) act.edit.replace(document.uri, rangeOf(doc, e), e.text);
+            result.push(act);
+          }
         }
 
-        const unused = new Set(problems.filter((p) => p.code === 'unused-import').map((p) => doc.src.slice(p.start, p.end)));
-        const orgEdits = organizeImports(doc, unused);
-        if (orgEdits.length > 0) {
-          const org = new vscode.CodeAction(vscode.l10n.t('Organize Imports'), vscode.CodeActionKind.SourceOrganizeImports);
-          org.edit = new vscode.WorkspaceEdit();
-          for (const e of orgEdits) org.edit.replace(document.uri, rangeOf(doc, e), e.text);
-          result.push(org);
+        if (wantsOrganize) {
+          const unused = new Set(problems.filter((p) => p.code === 'unused-import').map((p) => doc.src.slice(p.start, p.end)));
+          const orgEdits = organizeImports(doc, unused);
+          if (orgEdits.length > 0) {
+            const org = new vscode.CodeAction(vscode.l10n.t('Organize Imports'), vscode.CodeActionKind.SourceOrganizeImports);
+            org.edit = new vscode.WorkspaceEdit();
+            for (const e of orgEdits) org.edit.replace(document.uri, rangeOf(doc, e), e.text);
+            result.push(org);
+          }
         }
 
-        const allEdits = fixAll(doc, problems);
-        if (allEdits.length > 0) {
-          const fix = new vscode.CodeAction(vscode.l10n.t('Fix all auto-fixable problems'), vscode.CodeActionKind.SourceFixAll.append('openjs'));
-          fix.edit = new vscode.WorkspaceEdit();
-          for (const e of allEdits) fix.edit.replace(document.uri, rangeOf(doc, e), e.text);
-          result.push(fix);
+        if (wantsFixAll) {
+          const allEdits = fixAll(doc, problems);
+          if (allEdits.length > 0) {
+            const fix = new vscode.CodeAction(vscode.l10n.t('Fix all auto-fixable problems'), fixAllKind);
+            fix.edit = new vscode.WorkspaceEdit();
+            for (const e of allEdits) fix.edit.replace(document.uri, rangeOf(doc, e), e.text);
+            result.push(fix);
+          }
         }
 
         return result;
@@ -1091,12 +1110,23 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     vscode.commands.registerCommand('openjs.formatFiles', async (uri?: vscode.Uri) => {
       const root = uri ?? vscode.workspace.workspaceFolders?.[0]?.uri;
       if (!root) return;
+      const editorCfg = vscode.workspace.getConfiguration('editor', root);
+      const tabSize = editorCfg.get<number>('tabSize', 2);
+      const insertSpaces = editorCfg.get<boolean>('insertSpaces', true);
       const files = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'), '**/node_modules/**');
       const wsEdit = new vscode.WorkspaceEdit();
       let changed = 0;
       for (const file of files) {
         const doc = await vscode.workspace.openTextDocument(file);
-        const formatted = builtinFormat(doc.getText(), { tabSize: 2, insertSpaces: true });
+        const external = await tools.format(doc);
+        if (external !== undefined) {
+          if (external.length > 0) {
+            for (const edit of external) wsEdit.replace(file, edit.range, edit.newText);
+            changed++;
+          }
+          continue;
+        }
+        const formatted = builtinFormat(doc.getText(), { tabSize, insertSpaces });
         if (formatted) {
           wsEdit.replace(file, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), formatted);
           changed++;
@@ -1114,9 +1144,13 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       if (!editor) return;
       const doc = workspace.doc(editor.document);
       const locs: vscode.Location[] = [];
+      const seen = new Set<string>();
       for (const imp of doc.info.imports) {
         const target = index.resolveModule(doc.info, imp.specifier)[0];
-        if (target) locs.push(new vscode.Location(vscode.Uri.parse(target.uri), new vscode.Position(0, 0)));
+        if (target && !seen.has(target.uri)) {
+          seen.add(target.uri);
+          locs.push(new vscode.Location(vscode.Uri.parse(target.uri), new vscode.Position(0, 0)));
+        }
       }
       if (locs.length === 0) {
         void vscode.window.showInformationMessage(vscode.l10n.t('No workspace dependencies found.'));

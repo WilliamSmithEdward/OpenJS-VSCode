@@ -3,10 +3,23 @@
  * - Express / Fastify / Hono HTTP route registration (`app.get('/users', ...)`)
  * - `process.env.VAR_NAME` environment variable keys
  */
-import { walk, type Program } from './ast';
+import { walk, type Expr, type Program } from './ast';
 import type { FrameworkKeyUse } from './symbols';
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all', 'use']);
+
+function isEnvObject(node: Expr): boolean {
+  if (node.kind !== 'Member' || node.computed || node.property.kind !== 'Ident' || node.property.name !== 'env') {
+    return false;
+  }
+  if (node.object.kind === 'Ident' && node.object.name === 'process') return true;
+  return node.object.kind === 'Member' &&
+    !node.object.computed &&
+    node.object.object.kind === 'Ident' &&
+    node.object.object.name === 'import' &&
+    node.object.property.kind === 'Ident' &&
+    node.object.property.name === 'meta';
+}
 
 export function extractFrameworkKeys(program: Program): FrameworkKeyUse[] {
   const keys: FrameworkKeyUse[] = [];
@@ -34,25 +47,28 @@ export function extractFrameworkKeys(program: Program): FrameworkKeyUse[] {
       }
     }
 
-    // `process.env.API_KEY`
-    if (
-      node.kind === 'Member' &&
-      !node.computed &&
-      node.property.kind === 'Ident' &&
-      node.object.kind === 'Member' &&
-      !node.object.computed &&
-      node.object.object.kind === 'Ident' &&
-      node.object.object.name === 'process' &&
-      node.object.property.kind === 'Ident' &&
-      node.object.property.name === 'env'
-    ) {
-      keys.push({
-        kind: 'env',
-        name: node.property.name,
-        declares: false,
-        start: node.property.start,
-        end: node.property.end,
-      });
+    // `process.env.API_KEY`, `process.env['API_KEY']`, `import.meta.env.VITE_API`
+    if (node.kind === 'Member' && isEnvObject(node.object)) {
+      if (!node.computed && node.property.kind === 'Ident') {
+        keys.push({
+          kind: 'env',
+          name: node.property.name,
+          declares: false,
+          start: node.property.start,
+          end: node.property.end,
+        });
+      } else if (node.computed && node.property.kind === 'Literal' && node.property.type === 'string') {
+        const name = node.property.raw.slice(1, -1);
+        if (name) {
+          keys.push({
+            kind: 'env',
+            name,
+            declares: false,
+            start: node.property.start + 1,
+            end: Math.max(node.property.start + 1, node.property.end - 1),
+          });
+        }
+      }
     }
   });
   return keys;
@@ -84,7 +100,8 @@ export function parseEnvKeys(src: string): EnvKeyDecl[] {
     const m = ENV_KEY_LINE_RE.exec(line);
     if (m) {
       const name = m[1];
-      const nameIdx = line.indexOf(name);
+      const eqIdx = line.indexOf('=');
+      const nameIdx = line.lastIndexOf(name, eqIdx >= 0 ? eqIdx : line.length);
       if (nameIdx >= 0) {
         out.push({ name, start: lineStart + nameIdx, end: lineStart + nameIdx + name.length });
       }

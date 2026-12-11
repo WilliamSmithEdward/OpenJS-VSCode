@@ -59,7 +59,7 @@ export function scanStimulusTemplate(src: string): StimulusRef[] {
   let m: RegExpExecArray | null;
   while ((m = DATA_CONTROLLER_RE.exec(src)) !== null) {
     const val = m[1] ?? m[2] ?? '';
-    const valStart = m.index + m[0].lastIndexOf(val);
+    const valStart = m.index + m[0].length - 1 - val.length;
     let pos = 0;
     while (pos < val.length) {
       while (pos < val.length && /\s/.test(val[pos])) pos++;
@@ -82,7 +82,7 @@ export function scanStimulusTemplate(src: string): StimulusRef[] {
   DATA_ACTION_RE.lastIndex = 0;
   while ((m = DATA_ACTION_RE.exec(src)) !== null) {
     const val = m[1] ?? m[2] ?? '';
-    const valStart = m.index + m[0].lastIndexOf(val);
+    const valStart = m.index + m[0].length - 1 - val.length;
     let pos = 0;
     while (pos < val.length) {
       while (pos < val.length && /\s/.test(val[pos])) pos++;
@@ -118,7 +118,7 @@ export function scanStimulusTemplate(src: string): StimulusRef[] {
   while ((m = DATA_TARGET_RE.exec(src)) !== null) {
     const controller = m[1].toLowerCase();
     const val = m[2] ?? m[3] ?? '';
-    const valStart = m.index + m[0].lastIndexOf(val);
+    const valStart = m.index + m[0].length - 1 - val.length;
     let pos = 0;
     while (pos < val.length) {
       while (pos < val.length && /\s/.test(val[pos])) pos++;
