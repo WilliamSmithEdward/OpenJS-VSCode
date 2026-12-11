@@ -7,7 +7,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import { companionPaths, isTestFilePath, starterTestSource } from './core/testrunner';
-import { JS_TS_LANGS, type Workspace } from './workspace';
+import { SELECTOR } from './providers';
+import { isJsTsDocument, type Workspace } from './workspace';
 
 interface Action {
   label: string;
@@ -84,9 +85,19 @@ export function nodeExecutable(scope?: vscode.Uri): string {
   return configured || 'node';
 }
 
+export function detectPackageManager(cwd?: string): { name: 'pnpm' | 'yarn' | 'bun' | 'npm'; bin: string } {
+  const win = process.platform === 'win32';
+  if (cwd) {
+    if (existsSync(join(cwd, 'pnpm-lock.yaml'))) return { name: 'pnpm', bin: win ? 'pnpm.cmd' : 'pnpm' };
+    if (existsSync(join(cwd, 'yarn.lock'))) return { name: 'yarn', bin: win ? 'yarn.cmd' : 'yarn' };
+    if (existsSync(join(cwd, 'bun.lock')) || existsSync(join(cwd, 'bun.lockb'))) return { name: 'bun', bin: 'bun' };
+  }
+  return { name: 'npm', bin: win ? 'npm.cmd' : 'npm' };
+}
+
 export function activeJsTsFile(resource?: vscode.Uri): vscode.Uri | undefined {
   const doc = vscode.window.activeTextEditor?.document;
-  const uri = resource ?? (doc && JS_TS_LANGS.has(doc.languageId) ? doc.uri : undefined);
+  const uri = resource ?? (doc && isJsTsDocument(doc) ? doc.uri : undefined);
   return uri?.scheme === 'file' ? uri : undefined;
 }
 
@@ -107,18 +118,18 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusBar.command = 'openjs.openSettings';
 
-  const langSelector: vscode.DocumentSelector = [...JS_TS_LANGS].map((language) => ({ language }));
-  const targetStatus = vscode.languages.createLanguageStatusItem('openjs.target', langSelector);
+  const targetStatus = vscode.languages.createLanguageStatusItem('openjs.target', SELECTOR);
   targetStatus.name = vscode.l10n.t('JS/TS Target');
   targetStatus.command = { title: vscode.l10n.t('Open Settings'), command: 'openjs.openSettings' };
-  const indexStatus = vscode.languages.createLanguageStatusItem('openjs.index', langSelector);
+  const indexStatus = vscode.languages.createLanguageStatusItem('openjs.index', SELECTOR);
   indexStatus.name = vscode.l10n.t('OpenJS Index');
   indexStatus.command = { title: vscode.l10n.t('Reindex'), command: 'openjs.reindex' };
 
   const refreshStatus = async (): Promise<void> => {
     activeExe = nodeExecutable();
     detectedVersion = await probeNodeVersion(activeExe);
-    const target = workspace.index.tsconfig.target ?? 'ES2025';
+    const configuredTarget = vscode.workspace.getConfiguration('openjs.js').get<string>('target', '').trim();
+    const target = configuredTarget || workspace.index.tsconfig.target || 'ES2025';
     const label = detectedVersion ? `Node ${detectedVersion}` : vscode.l10n.t('Node.js not found');
     const icon = workspace.indexing ? '$(sync~spin)' : detectedVersion ? '$(symbol-namespace)' : '$(warning)';
     const indexed = workspace.indexing
@@ -133,9 +144,11 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     );
     statusBar.show();
     targetStatus.text = target;
-    targetStatus.detail = workspace.index.tsconfig.target
-      ? vscode.l10n.t('From tsconfig.json')
-      : vscode.l10n.t('From openjs.js.target');
+    targetStatus.detail = configuredTarget
+      ? vscode.l10n.t('From openjs.js.target')
+      : workspace.index.tsconfig.target
+        ? vscode.l10n.t('From tsconfig.json')
+        : vscode.l10n.t('Default');
     indexStatus.busy = workspace.indexing;
     indexStatus.text = workspace.indexing ? vscode.l10n.t('Indexing') : indexed;
     void vscode.commands.executeCommand('setContext', 'openjs.nodeFound', Boolean(detectedVersion));
@@ -281,12 +294,13 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
         void vscode.window.showWarningMessage(vscode.l10n.t('Open a workspace folder to run npm.'));
         return;
       }
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const pm = detectPackageManager(folder.uri.fsPath);
       let args: string[];
       let label: string;
       if (sub === 'install' || sub === 'update') {
-        args = [sub];
-        label = `npm ${sub}`;
+        const subCmd = sub === 'update' && pm.name === 'yarn' ? 'upgrade' : sub;
+        args = [subCmd];
+        label = `${pm.name} ${subCmd}`;
       } else {
         const pkgPath = join(folder.uri.fsPath, 'package.json');
         let scripts: Record<string, string> = {};
@@ -309,14 +323,14 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
         );
         if (!picked) return;
         args = ['run', picked.label];
-        label = `npm run ${picked.label}`;
+        label = `${pm.name} run ${picked.label}`;
       }
       const task = new vscode.Task(
         { type: 'openjs', task: label },
         folder,
         label,
         'OpenJS',
-        new vscode.ShellExecution(npmBin, args, { cwd: folder.uri.fsPath }),
+        new vscode.ShellExecution(pm.bin, args, { cwd: folder.uri.fsPath }),
       );
       task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
       await vscode.tasks.executeTask(task);

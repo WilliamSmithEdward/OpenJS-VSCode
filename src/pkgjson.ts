@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
+import { detectPackageManager } from './launchpad';
 
 const PKG_SELECTOR: vscode.DocumentSelector = { pattern: '**/package.json' };
 const TSCONFIG_SELECTOR: vscode.DocumentSelector = { pattern: '**/{tsconfig,jsconfig}*.json' };
@@ -121,13 +122,13 @@ export function registerPkgJson(): vscode.Disposable[] {
     vscode.commands.registerCommand('openjs.runPkgScript', async (uri: vscode.Uri, scriptName: string) => {
       if (!vscode.workspace.isTrusted) return;
       const folder = vscode.workspace.getWorkspaceFolder(uri);
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const pm = detectPackageManager(folder?.uri.fsPath);
       const task = new vscode.Task(
         { type: 'openjs', task: `script:${scriptName}` },
         folder ?? vscode.TaskScope.Workspace,
-        `npm run ${scriptName}`,
+        `${pm.name} run ${scriptName}`,
         'OpenJS',
-        new vscode.ProcessExecution(npmBin, ['run', scriptName], { cwd: folder?.uri.fsPath }),
+        new vscode.ProcessExecution(pm.bin, ['run', scriptName], { cwd: folder?.uri.fsPath }),
       );
       await vscode.tasks.executeTask(task);
     }),
