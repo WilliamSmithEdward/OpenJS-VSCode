@@ -14,6 +14,7 @@ import { activeFolder, activeJsTsFile, nodeExecutable } from './launchpad';
 export function registerProfiler(): { disposables: vscode.Disposable[]; shown: ReadonlyMap<string, string[]> } {
   let current: ParsedProfile | undefined;
   let currentUri: vscode.Uri | undefined;
+  let entriesByPath = new Map<string, ProfileEntry[]>();
   let order: 'self' | 'inclusive' = 'self';
   const shown = new Map<string, string[]>();
   const changed = new vscode.EventEmitter<void>();
@@ -33,8 +34,7 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
     }
     const targetPath = editor.document.uri.fsPath.toLowerCase();
     const byLine = new Map<number, number>();
-    for (const e of current.entries) {
-      if (cdpUrlToPath(e.file).toLowerCase() !== targetPath) continue;
+    for (const e of entriesByPath.get(targetPath) ?? []) {
       const val = order === 'self' ? e.selfUs : e.inclusiveUs;
       byLine.set(e.line, (byLine.get(e.line) ?? 0) + val);
     }
@@ -69,6 +69,13 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
     }
     current = parsed;
     currentUri = uri;
+    entriesByPath = new Map<string, ProfileEntry[]>();
+    for (const e of parsed.entries) {
+      const p = cdpUrlToPath(e.file).toLowerCase();
+      const list = entriesByPath.get(p);
+      if (list) list.push(e);
+      else entriesByPath.set(p, [e]);
+    }
     refreshAll();
   };
 
@@ -178,6 +185,7 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
       vscode.commands.registerCommand('openjs.profile.close', () => {
         current = undefined;
         currentUri = undefined;
+        entriesByPath.clear();
         refreshAll();
       }),
     ],

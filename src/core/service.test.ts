@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Index } from './index';
+import { parseJsDoc } from './jsdoc';
 import { openDoc, Service } from './service';
 
 function makeService() {
@@ -61,5 +62,19 @@ describe('core Service', () => {
     const hints = service.inlayHints(doc, { parameterNames: 'literals', variableTypes: true, returnTypes: false });
     expect(hints.some((h) => h.label === 'x:')).toBe(true);
     expect(hints.some((h) => h.label === ': number')).toBe(true);
+  });
+
+  it('parses JSDoc tags containing nested object-type braces cleanly', () => {
+    const notes = parseJsDoc(`/**
+     * Connects to a server.
+     * @param {{ host: string, port: number }} opts - Connection options
+     * @returns {{ ok: boolean, info: { id: number } }} Result object
+     * @type {{ [key: string]: number }}
+     */`);
+    expect(notes?.paramTypes.opts).toBe('{ host: string, port: number }');
+    expect(notes?.params.opts).toBe('Connection options');
+    expect(notes?.returnType).toBe('{ ok: boolean, info: { id: number } }');
+    expect(notes?.returns).toBe('Result object');
+    expect(notes?.type).toBe('{ [key: string]: number }');
   });
 });
