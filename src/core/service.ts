@@ -7,7 +7,7 @@
  * fuzzy workspace symbol search.
  */
 import {
-  pathAt, walk, type ArrowFunction, type CallExpr,
+  pathAt, walk, walkWithPath, type ArrowFunction, type CallExpr,
   type Expr, type FunctionDecl, type FunctionExpr, type MemberExpr, type MethodDef,
   type NewExpr, type Node, type Pattern, type Program, type Span, type SyntaxError,
 } from './ast';
@@ -304,7 +304,22 @@ function exprKeyText(expr: Expr): string | undefined {
 export class Service {
   private inferDepth = 0;
   private readonly returnCache = new WeakMap<Doc, Map<number, string | null>>();
+  private readonly docSymMap = new WeakMap<Doc, Map<string, Sym[]>>();
   constructor(readonly index: Index) {}
+
+  private symsInDoc(doc: Doc, name: string): Sym[] {
+    let map = this.docSymMap.get(doc);
+    if (!map) {
+      map = new Map();
+      for (const s of doc.info.symbols) {
+        const list = map.get(s.name);
+        if (list) list.push(s);
+        else map.set(s.name, [s]);
+      }
+      this.docSymMap.set(doc, map);
+    }
+    return map.get(name) ?? [];
+  }
 
   private findDeclaredModuleMember(specifier: string, memberName: string): readonly Sym[] {
     for (const prefix of nodeModulePrefixes(specifier)) {
@@ -346,10 +361,11 @@ export class Service {
       const t = this.inferExprType(doc, fnNode.body, fnPath);
       if (t) retTypes.add(t);
     } else {
-      walk(fnNode.body, (inner) => {
+      const prefixPath = fnPath.slice(0, -1);
+      walkWithPath(fnNode.body, (inner, subPath) => {
         if (inner !== fnNode!.body && isFnNode(inner)) return false;
         if (inner.kind === 'Return' && inner.arg) {
-          const t = this.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+          const t = this.inferExprType(doc, inner.arg, [...prefixPath, ...subPath]);
           if (t) retTypes.add(t);
         }
       });
@@ -425,6 +441,8 @@ export class Service {
       }
       if (node.kind === 'Block' || node.kind === 'Program' || node.kind === 'SwitchCase' || node.kind === 'StaticBlock') {
         const stmts = node.kind === 'SwitchCase' ? node.consequent : node.body;
+        // Top-level Program declarations are already indexed in `doc.info.symbols` (O(1) via `symsInDoc`).
+        if (node.kind === 'Program' && stmts.length > 32) continue;
         // Scan backwards from the last statement before `offset` so the nearest binding wins.
         for (let sIdx = stmts.length - 1; sIdx >= 0; sIdx--) {
           const stmt = stmts[sIdx];
@@ -756,8 +774,8 @@ export class Service {
 
   /** Resolves an unqualified identifier in `doc` (file symbols -> imports -> global/stub index). */
   resolveName(doc: Doc, name: string): Sym[] {
-    // 1. Same-file top-level declarations
-    const localSyms = doc.info.symbols.filter((s) => s.name === name);
+    // 1. Same-file top-level declarations (O(1) via per-Doc symbol map)
+    const localSyms = this.symsInDoc(doc, name);
     if (localSyms.length > 0) return localSyms;
 
     // 2. Imported symbols
@@ -1074,6 +1092,7 @@ export class Service {
     const lineBefore = doc.src.slice(lineStart, offset);
     const importSpecMatch = /(?:from\s+|import\s*\(?\s*)['"]([^'"]*)$/.exec(lineBefore);
     if (importSpecMatch) {
+      const MAX_IMPORT_PATHS = 100;
       const typed = importSpecMatch[1];
       const paths = this.index.tsconfig.paths;
       if (paths) {
@@ -1081,12 +1100,14 @@ export class Service {
           ? this.index.tsconfig.baseUrl.replace(/^\.\//, '').replace(/\/$/, '')
           : '';
         for (const [pattern, targets] of Object.entries(paths)) {
+          if (items.length >= MAX_IMPORT_PATHS) break;
           if (pattern.endsWith('/*')) {
             const aliasPrefix = pattern.slice(0, -1);
             for (const target of targets) {
               const rawPrefix = target.replace(/^\.\//, '').replace(/\*$/, '');
               const targetPrefix = base && base !== '.' ? `${base}/${rawPrefix}` : rawPrefix;
               for (const file of this.index.files.values()) {
+                if (items.length >= MAX_IMPORT_PATHS) break;
                 if (file.isDts || !file.moduleKey || !file.moduleKey.startsWith(targetPrefix)) continue;
                 const spec = `${aliasPrefix}${file.moduleKey.slice(targetPrefix.length)}`;
                 if (typed && !spec.startsWith(typed)) continue;
@@ -1103,6 +1124,7 @@ export class Service {
       }
       if (!typed || typed.startsWith('.')) {
         for (const file of this.index.files.values()) {
+          if (items.length >= MAX_IMPORT_PATHS) break;
           if (file.isDts || file.uri === doc.uri || !file.relPath) continue;
           const relSpec = relativeImportSpecifier(doc.info.relPath, file.relPath);
           if (typed && !relSpec.startsWith(typed)) continue;
@@ -1143,8 +1165,9 @@ export class Service {
             items.push({ label: s.name, kind: s.kind, detail: s.type ?? f.relPath, sym: s, deprecated: s.deprecated });
           }
         }
-        for (const s of this.index.allTopLevel()) {
-          if ((s.fqn.startsWith(`${spec}.`) || s.fqn.startsWith(`node:${spec}.`)) && !seen.has(s.name)) {
+        for (const prefix of nodeModulePrefixes(spec)) {
+          for (const s of this.index.moduleExports(prefix)) {
+            if (seen.has(s.name)) continue;
             seen.add(s.name);
             items.push({ label: s.name, kind: s.kind, detail: s.type ?? spec, sym: s, deprecated: s.deprecated });
           }
@@ -1195,10 +1218,10 @@ export class Service {
               }
             }
           }
-          // `declare module 'node:...'`
-          const prefixes = nodeModulePrefixes(imp.specifier);
-          for (const s of this.index.allTopLevel()) {
-            if (prefixes.some((p) => s.fqn.startsWith(`${p}.`)) && !seen.has(s.name)) {
+          // `declare module 'node:...'` (O(1) via byModulePrefix)
+          for (const prefix of nodeModulePrefixes(imp.specifier)) {
+            for (const s of this.index.moduleExports(prefix)) {
+              if (seen.has(s.name)) continue;
               seen.add(s.name);
               items.push({ label: s.name, kind: s.kind, detail: s.type, sym: s, deprecated: s.deprecated });
             }
@@ -1539,9 +1562,10 @@ export class Service {
   }
 
   /** Inlay hints: parameter names at call sites, inferred variable types, inferred return types. */
-  inlayHints(doc: Doc, opts: InlayHintOptions): InlayHintInfo[] {
+  inlayHints(doc: Doc, opts: InlayHintOptions, range?: Span): InlayHintInfo[] {
     const hints: InlayHintInfo[] = [];
-    walk(doc.program, (node) => {
+    walkWithPath(doc.program, (node, path) => {
+      if (range && (node.end < range.start || node.start > range.end)) return false;
       if (opts.parameterNames !== 'none' && (node.kind === 'Call' || node.kind === 'New') && node.args.length > 0) {
         let sym: Sym | undefined;
         if (node.kind === 'New') {
@@ -1557,7 +1581,7 @@ export class Service {
           sym = this.resolveName(doc, node.callee.name)[0];
         } else if (node.callee.kind === 'Member' && !node.callee.computed && node.callee.property.kind === 'Ident') {
           const propName = node.callee.property.name;
-          const objType = this.inferExprType(doc, node.callee.object, pathAt(doc.program, node.start));
+          const objType = this.inferExprType(doc, node.callee.object, path);
           const owner = objType ? this.resolveTypeSym(objType) : undefined;
           sym = owner ? this.index.member(owner, propName) : undefined;
         }
@@ -1578,7 +1602,7 @@ export class Service {
         }
       }
       if (opts.variableTypes && node.kind === 'VarDeclarator' && !node.type && node.id.kind === 'Ident' && node.init) {
-        const inferred = this.inferExprType(doc, node.init, pathAt(doc.program, node.start));
+        const inferred = this.inferExprType(doc, node.init, path);
         if (inferred) {
           hints.push({
             offset: node.id.end,
@@ -1590,10 +1614,11 @@ export class Service {
       }
       if (opts.returnTypes && (node.kind === 'FunctionDecl' || node.kind === 'MethodDef') && !node.returnType && node.body) {
         const retTypes = new Set<string>();
-        walk(node.body, (inner) => {
+        const prefixPath = path.slice();
+        walkWithPath(node.body, (inner, subPath) => {
           if (inner !== node.body && isFnNode(inner)) return false;
           if (inner.kind === 'Return' && inner.arg) {
-            const t = this.inferExprType(doc, inner.arg, pathAt(doc.program, inner.start));
+            const t = this.inferExprType(doc, inner.arg, [...prefixPath, ...subPath]);
             if (t) retTypes.add(t);
           }
         });

@@ -27,6 +27,10 @@ const decoder = new TextDecoder();
 
 export const JS_TS_LANGS = new Set(['javascript', 'javascriptreact', 'typescript', 'typescriptreact']);
 
+export function isJsTsDocument(doc: vscode.TextDocument): boolean {
+  return JS_TS_LANGS.has(doc.languageId) || JS_TS_RE.test(doc.uri.path);
+}
+
 export type Text = Pick<Doc, 'src'>;
 const lineStarts = new WeakMap<Text, number[]>();
 
@@ -188,7 +192,7 @@ export class Workspace implements vscode.Disposable {
         this.changed.fire();
       }),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (JS_TS_LANGS.has(event.document.languageId)) {
+        if (isJsTsDocument(event.document)) {
           this.stale.add(event.document);
         }
       }),
@@ -327,14 +331,20 @@ export class Workspace implements vscode.Disposable {
     this.reads.set(uri, (this.reads.get(uri) ?? 0) + 1);
     this.words.delete(uri);
     this.stimulusRefs.delete(uri);
+    this.envKeys.delete(uri);
     this.index.delete(uri);
   }
 
   private forgetPrefix(prefix: string): void {
+    const matches = (key: string): boolean => key === prefix || key.startsWith(`${prefix}/`);
     for (const key of [...this.index.files.keys()]) {
-      if (key === prefix || key.startsWith(`${prefix}/`)) {
-        this.forget(key);
-      }
+      if (matches(key)) this.forget(key);
+    }
+    for (const key of [...this.stimulusRefs.keys()]) {
+      if (matches(key)) this.stimulusRefs.delete(key);
+    }
+    for (const key of [...this.envKeys.keys()]) {
+      if (matches(key)) this.envKeys.delete(key);
     }
   }
 

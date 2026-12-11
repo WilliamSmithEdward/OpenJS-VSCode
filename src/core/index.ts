@@ -28,6 +28,8 @@ export class Index {
   private readonly globalsByChar = new Map<string, Sym[]>();
   /** Exported workspace symbols bucketed by lower-cased first char for O(1) auto-import completion. */
   private readonly exportsByChar = new Map<string, Sym[]>();
+  /** `declare module 'spec'` symbols indexed by module prefix for O(1) completion lookup. */
+  private readonly byModulePrefix = new Map<string, Sym[]>();
   /** Incremental top-level symbol count (O(1) read). */
   private _symbolCount = 0;
   /** Active project `tsconfig.json` / `jsconfig.json` settings. */
@@ -56,6 +58,10 @@ export class Index {
       }
     }
     return out;
+  }
+
+  moduleExports(prefix: string): readonly Sym[] {
+    return this.byModulePrefix.get(prefix) ?? [];
   }
 
   hasDeprecatedName(name: string): boolean {
@@ -112,6 +118,13 @@ export class Index {
     for (const sym of info.symbols) {
       indexSym(sym);
       this._symbolCount++;
+      const dot = sym.fqn.lastIndexOf('.');
+      if (info.isDts && dot > 0) {
+        const modPrefix = sym.fqn.slice(0, dot);
+        const list = this.byModulePrefix.get(modPrefix);
+        if (list) list.push(sym);
+        else this.byModulePrefix.set(modPrefix, [sym]);
+      }
       const ch = sym.name[0]?.toLowerCase();
       if (ch) {
         if (info.isDts && !sym.fqn.includes(':')) {
@@ -168,6 +181,13 @@ export class Index {
     for (const sym of info.symbols) {
       removeSym(sym);
       this._symbolCount--;
+      const dot = sym.fqn.lastIndexOf('.');
+      if (info.isDts && dot > 0) {
+        const modPrefix = sym.fqn.slice(0, dot);
+        const list = this.byModulePrefix.get(modPrefix)?.filter((s) => s.uri !== uri);
+        if (list?.length) this.byModulePrefix.set(modPrefix, list);
+        else this.byModulePrefix.delete(modPrefix);
+      }
       const ch = sym.name[0]?.toLowerCase();
       if (ch) {
         if (info.isDts && !sym.fqn.includes(':')) {
