@@ -10,6 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as vscode from 'vscode';
 import { cdpUrlToPath, formatRemoteValue, parseInspectorUrl, pathToUrlRegex, type CdpCallFrame, type CdpProperty } from './core/cdp';
 import { globToRegExp } from './core/glob';
+import { KEYWORDS } from './core/lexer';
 import { activeFolder, activeJsTsFile, nodeExecutable } from './launchpad';
 import { SELECTOR } from './providers';
 
@@ -63,6 +64,7 @@ class V8DebugSession implements vscode.DebugAdapter {
   private frames: CdpCallFrame[] = [];
   private readonly pendingCdp = new Map<number, (res: Record<string, unknown>) => void>();
   private readonly pendingBps = new Map<string, BreakpointSpec[]>();
+  private readonly fileBpIds = new Map<string, string[]>();
   private readonly bpMeta = new Map<string, { spec: BreakpointSpec; hits: number }>();
   private readonly scopeRefs = new Map<number, { objectId: string; frameId: number }>();
   private nextRef = 1;
@@ -92,6 +94,14 @@ class V8DebugSession implements vscode.DebugAdapter {
   }
 
   private async installFileBreakpoints(file: string, bps: BreakpointSpec[]): Promise<void> {
+    const prev = this.fileBpIds.get(file);
+    if (prev && prev.length > 0) {
+      for (const oldId of prev) {
+        this.bpMeta.delete(oldId);
+        await this.cdp('Debugger.removeBreakpoint', { breakpointId: oldId });
+      }
+    }
+    const ids: string[] = [];
     const urlRegex = pathToUrlRegex(file);
     for (const bp of bps) {
       const res = await this.cdp('Debugger.setBreakpointByUrl', {
@@ -101,9 +111,12 @@ class V8DebugSession implements vscode.DebugAdapter {
       });
       const bpId = typeof res.breakpointId === 'string' ? res.breakpointId : undefined;
       if (bpId) {
+        ids.push(bpId);
         this.bpMeta.set(bpId, { spec: bp, hits: 0 });
       }
     }
+    if (ids.length > 0) this.fileBpIds.set(file, ids);
+    else this.fileBpIds.delete(file);
   }
 
   private async handlePaused(params: Record<string, unknown>): Promise<void> {
@@ -410,8 +423,8 @@ class V8DebugSession implements vscode.DebugAdapter {
 
       case 'disconnect':
       case 'terminate':
-        this.dispose();
         this.sendResponse(req);
+        this.dispose();
         return;
 
       default:
@@ -420,6 +433,8 @@ class V8DebugSession implements vscode.DebugAdapter {
   }
 
   dispose(): void {
+    for (const resolve of this.pendingCdp.values()) resolve({});
+    this.pendingCdp.clear();
     this.ws?.close();
     this.child?.kill();
     this.emitter.dispose();
@@ -445,7 +460,7 @@ export function registerDebugger(): vscode.Disposable[] {
         for (let line = startLine; line <= endLine; line++) {
           const text = document.lineAt(line).text;
           const addName = (name: string, col: number): void => {
-            if (!name || seen.has(name)) return;
+            if (!name || KEYWORDS.has(name) || seen.has(name)) return;
             seen.add(name);
             values.push(new vscode.InlineValueVariableLookup(new vscode.Range(line, col, line, col + name.length), name, false));
           };

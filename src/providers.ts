@@ -189,9 +189,20 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   const lensesChanged = new vscode.EventEmitter<void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const cachedProblems = new Map<string, Problem[]>();
+  const diagExcludes = new Map<string, RegExp[]>();
   const callables = new WeakMap<vscode.CallHierarchyItem, Sym>();
   let wsCheckTimer: ReturnType<typeof setTimeout> | undefined;
   let wsCheckGen = 0;
+
+  const compiledDiagExcludes = (globs: readonly string[]): RegExp[] => {
+    const key = globs.join('\n');
+    let compiled = diagExcludes.get(key);
+    if (!compiled) {
+      compiled = globs.map(globToRegExp);
+      diagExcludes.set(key, compiled);
+    }
+    return compiled;
+  };
 
   const locationOf = async (sym: Sym): Promise<vscode.Location | undefined> => {
     const text = await workspace.textAt(sym.uri);
@@ -288,7 +299,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       cachedProblems.delete(document.uri.toString());
       return;
     }
-    const exclude = cfg.get<string[]>('exclude', []).map(globToRegExp);
+    const exclude = compiledDiagExcludes(cfg.get<string[]>('exclude', []));
     if (matchesAny(vscode.workspace.asRelativePath(document.uri, false), exclude)) {
       diagnostics.delete(document.uri);
       cachedProblems.delete(document.uri.toString());
@@ -307,7 +318,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     if (!cfg.get<boolean>('enable', true) || cfg.get<string>('scope', 'open') !== 'workspace') return;
     const gen = ++wsCheckGen;
     wsCheckTimer = setTimeout(async () => {
-      const exclude = cfg.get<string[]>('exclude', []).map(globToRegExp);
+      const exclude = compiledDiagExcludes(cfg.get<string[]>('exclude', []));
       const uris = [...index.files.keys()].filter((u) => !workspace.isStub(u));
       let sliceStart = Date.now();
       for (const uriStr of uris) {
@@ -364,14 +375,17 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         if (loc) locations.push(loc);
       }
     } else {
-      for (const uri of workspace.candidateUris(sym.name)) {
-        const candidate = await workspace.docAt(uri);
-        if (!candidate) continue;
-        for (const r of service.referencesInDoc(candidate, sym.name)) {
-          if (!includeDeclaration && uri === sym.uri && r.start === sym.nameStart && r.end === sym.nameEnd) {
-            continue;
+      const candidateUris = workspace.candidateUris(sym.name);
+      for (let i = 0; i < candidateUris.length; i += 32) {
+        const docs = await Promise.all(candidateUris.slice(i, i + 32).map(async (uri) => ({ uri, doc: await workspace.docAt(uri) })));
+        for (const { uri, doc: candidate } of docs) {
+          if (!candidate) continue;
+          for (const r of service.referencesInDoc(candidate, sym.name)) {
+            if (!includeDeclaration && uri === sym.uri && r.start === sym.nameStart && r.end === sym.nameEnd) {
+              continue;
+            }
+            locations.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
           }
-          locations.push(new vscode.Location(vscode.Uri.parse(uri), rangeOf(candidate, r)));
         }
       }
     }
@@ -420,6 +434,10 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('openjs.codeLens')) lensesChanged.fire();
+      if (e.affectsConfiguration('openjs.diagnostics') || e.affectsConfiguration('openjs.js.target')) {
+        vscode.workspace.textDocuments.forEach(checkDocument);
+        scheduleWorkspaceCheck();
+      }
     }),
     vscode.workspace.onDidOpenTextDocument(checkDocument),
     vscode.workspace.onDidChangeTextDocument((e) => scheduleCheck(e.document)),

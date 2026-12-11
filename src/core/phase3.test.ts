@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { formatRemoteValue, parseInspectorUrl } from './cdp';
+import { check } from './checks';
+import { Index } from './index';
 import { formatMicros, parseCpuProfile } from './profile';
-import { openDoc } from './service';
+import { openDoc, Service } from './service';
 import { companionPaths, discoverTests, isTestFilePath } from './testrunner';
 import { parseEslintJson, parseOxlintJson, parseTscOutput } from './tools';
 
@@ -63,5 +65,24 @@ describe('Phase 3: CDP, profiler, testrunner, and external tools', () => {
 
     const tsc = parseTscOutput(`src/a.ts(10,3): error TS2322: Type 'string' is not assignable to type 'number'.\n`);
     expect(tsc[0]).toMatchObject({ file: 'src/a.ts', line: 9, column: 2, code: 'TS2322', severity: 'error' });
+  });
+
+  it('ignores TypeScript this-parameters in arity checks and detects mixed-quote duplicate switch cases', () => {
+    const index = new Index();
+    const src = [
+      `function onClick(this: { id: number }, ev: string) { return ev; }`,
+      `onClick('tap');`,
+      `function pick(v: string) {`,
+      `  switch (v) {`,
+      `    case 'a': return 1;`,
+      `    case "a": return 2;`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/checks-edge.ts', src, 'src/checks-edge.ts', 'src/checks-edge');
+    index.set(doc.info);
+    const problems = check(doc, new Service(index));
+    expect(problems.some((p) => p.code === 'too-few-arguments' || p.code === 'too-many-arguments')).toBe(false);
+    expect(problems.some((p) => p.code === 'duplicate-case')).toBe(true);
   });
 });

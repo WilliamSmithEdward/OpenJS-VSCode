@@ -124,7 +124,8 @@ export function check(doc: Doc, service: Service): Problem[] {
       const seenCases = new Set<string>();
       for (const c of node.cases) {
         if (c.test?.kind === 'Literal') {
-          const key = `${c.test.type}:${c.test.raw}`;
+          const norm = c.test.type === 'string' ? c.test.raw.slice(1, -1) : c.test.raw;
+          const key = `${c.test.type}:${norm}`;
           if (seenCases.has(key)) {
             raw.push({
               code: 'duplicate-case',
@@ -184,7 +185,7 @@ export function check(doc: Doc, service: Service): Problem[] {
       const syms = service.resolveName(doc, node.callee.name);
       // Only check when there is a single non-overloaded declaration
       if (syms.length === 1 && syms[0].params) {
-        const params = syms[0].params;
+        const params = syms[0].params.filter((p) => p.name !== 'this');
         const hasRest = params.some((p) => p.rest);
         const minArgs = params.filter((p) => !p.optional && !p.rest && !p.hasDefault).length;
         if (node.args.length < minArgs) {
