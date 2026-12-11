@@ -495,6 +495,18 @@ declare interface SymbolConstructor {
 /** The global Symbol function and well-known symbol constants. */
 declare const Symbol: SymbolConstructor;
 
+/** Metadata object exposed to ECMAScript modules via `import.meta`. */
+declare interface ImportMeta {
+  /** The absolute `file:` or `https:` URL of the current ES module. */
+  readonly url: string;
+  /** The directory name of the current ES module (Node.js 20.11+). */
+  readonly dirname: string;
+  /** The full file path of the current ES module (Node.js 20.11+). */
+  readonly filename: string;
+  /** Resolves a module specifier relative to the current module URL. */
+  resolve(specifier: string, parent?: string | URL): string;
+}
+
 /** Converts a value to a Boolean primitive. */
 declare function Boolean(value?: unknown): boolean;
 /** Converts a number, string, or boolean into an arbitrary-precision BigInt value. */

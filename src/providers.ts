@@ -40,6 +40,7 @@ export const SELECTOR: vscode.DocumentSelector = [
   { language: 'javascriptreact' },
   { language: 'typescript' },
   { language: 'typescriptreact' },
+  { pattern: '**/*.{mjs,cjs,mts,cts}' },
 ];
 
 const LEGEND = new vscode.SemanticTokensLegend([...TOKEN_TYPES], [...TOKEN_MODIFIERS]);

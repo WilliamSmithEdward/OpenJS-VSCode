@@ -105,7 +105,9 @@ export function resolveSpecifierCandidates(
   const candidates: string[] = [];
 
   if (cleanSpec.startsWith('.')) {
-    const fromDir = fromRelPath.replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+    const posixFrom = fromRelPath.replace(/\\/g, '/');
+    const lastSlash = posixFrom.lastIndexOf('/');
+    const fromDir = lastSlash >= 0 ? posixFrom.slice(0, lastSlash) : '';
     const parts = (fromDir ? `${fromDir}/${cleanSpec}` : cleanSpec).split('/');
     const stack: string[] = [];
     for (const part of parts) {
