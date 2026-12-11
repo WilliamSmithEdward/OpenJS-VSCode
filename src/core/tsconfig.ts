@@ -161,3 +161,38 @@ export function resolveSpecifierCandidates(
   }
   return candidates;
 }
+
+const EXPORT_TYPE_CONDITIONS = ['types', 'import', 'default', 'require', 'node', 'browser'] as const;
+
+function extractConditionalTypes(node: unknown, depth: number): string | undefined {
+  if (depth > 4 || !node || typeof node !== 'object' || Array.isArray(node)) return undefined;
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.types === 'string' && obj.types) return obj.types;
+  for (const key of EXPORT_TYPE_CONDITIONS) {
+    if (key === 'types') continue;
+    const child = obj[key];
+    if (child && typeof child === 'object') {
+      const found = extractConditionalTypes(child, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts the root `.d.ts` entry path from a dependency's `package.json`,
+ * supporting `types`, `typings`, and flat or nested conditional `exports` maps
+ * (e.g. `exports['.'].import.types`, `exports['.'].default.types`, `exports.types`).
+ */
+export function extractPackageTypesEntry(pkg: {
+  types?: unknown;
+  typings?: unknown;
+  exports?: unknown;
+}): string | undefined {
+  if (typeof pkg.types === 'string' && pkg.types) return pkg.types;
+  if (typeof pkg.typings === 'string' && pkg.typings) return pkg.typings;
+  if (!pkg.exports || typeof pkg.exports !== 'object') return undefined;
+  const exp = pkg.exports as Record<string, unknown>;
+  const root = '.' in exp ? exp['.'] : exp;
+  return extractConditionalTypes(root, 0);
+}

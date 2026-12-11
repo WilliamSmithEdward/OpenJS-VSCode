@@ -13,7 +13,7 @@ import { Index } from './core/index';
 import { openDoc, Service, type Doc } from './core/service';
 import { scanStimulusTemplate, stimulusIdentifier, type StimulusRef } from './core/stimulus';
 import type { FileInfo } from './core/symbols';
-import { normalizeModulePath, parseTsConfig } from './core/tsconfig';
+import { extractPackageTypesEntry, normalizeModulePath, parseTsConfig } from './core/tsconfig';
 import { mayMention, wordFilter } from './core/words';
 
 const BATCH = 64;
@@ -396,7 +396,7 @@ export class Workspace implements vscode.Disposable {
     if (!vscode.workspace.getConfiguration('openjs.index').get<boolean>('nodeModulesTypes', true)) return;
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) return;
-    let count = 0;
+    const targets: { path: string; dep: string }[] = [];
 
     // 1. `@types/*` packages
     const typesDir = join(folder.uri.fsPath, 'node_modules', '@types');
@@ -404,11 +404,10 @@ export class Workspace implements vscode.Disposable {
       try {
         const pkgs = await readdir(typesDir, { withFileTypes: true });
         for (const pkg of pkgs) {
-          if (!pkg.isDirectory() || count >= MAX_NODE_TYPES_FILES) continue;
+          if (!pkg.isDirectory() || targets.length >= MAX_NODE_TYPES_FILES) continue;
           const entry = join(typesDir, pkg.name, 'index.d.ts');
           if (existsSync(entry)) {
-            await this.indexFile(vscode.Uri.file(entry), 512_000, pkg.name, true);
-            count++;
+            targets.push({ path: entry, dep: pkg.name });
           }
         }
       } catch {
@@ -418,48 +417,49 @@ export class Workspace implements vscode.Disposable {
 
     // 2. Direct dependencies in workspace `package.json` shipping bundled `.d.ts`
     const rootPkg = join(folder.uri.fsPath, 'package.json');
-    if (existsSync(rootPkg)) {
+    if (targets.length < MAX_NODE_TYPES_FILES && existsSync(rootPkg)) {
       try {
         const pkgData = JSON.parse(await readFile(rootPkg, 'utf8')) as {
           dependencies?: Record<string, string>;
           devDependencies?: Record<string, string>;
         };
-        const names = new Set([
+        const names = [...new Set([
           ...Object.keys(pkgData.dependencies ?? {}),
           ...Object.keys(pkgData.devDependencies ?? {}),
-        ]);
-        for (const dep of names) {
-          if (count >= MAX_NODE_TYPES_FILES || dep.startsWith('@types/')) continue;
+        ])].filter((dep) => !dep.startsWith('@types/'));
+        const resolved = await Promise.all(names.map(async (dep) => {
           const depDir = join(folder.uri.fsPath, 'node_modules', dep);
           const depPkgPath = join(depDir, 'package.json');
-          if (!existsSync(depPkgPath)) continue;
+          if (!existsSync(depPkgPath)) return undefined;
           try {
             const depPkg = JSON.parse(await readFile(depPkgPath, 'utf8')) as {
-              types?: string;
-              typings?: string;
-              exports?: Record<string, unknown>;
+              types?: unknown;
+              typings?: unknown;
+              exports?: unknown;
             };
-            let relTypes = depPkg.types ?? depPkg.typings;
-            if (!relTypes && depPkg.exports && typeof depPkg.exports === 'object') {
-              const rootExp = (depPkg.exports as Record<string, unknown>)['.'];
-              if (rootExp && typeof rootExp === 'object' && typeof (rootExp as Record<string, unknown>).types === 'string') {
-                relTypes = (rootExp as Record<string, unknown>).types as string;
-              }
-            }
-            if (relTypes) {
-              const dtsPath = join(depDir, relTypes);
-              if (existsSync(dtsPath)) {
-                await this.indexFile(vscode.Uri.file(dtsPath), 512_000, dep, true);
-                count++;
-              }
-            }
+            const relTypes = extractPackageTypesEntry(depPkg);
+            if (!relTypes) return undefined;
+            const dtsPath = join(depDir, relTypes);
+            return existsSync(dtsPath) ? { path: dtsPath, dep } : undefined;
           } catch {
-            // ignore malformed dep package.json
+            return undefined;
+          }
+        }));
+        for (const item of resolved) {
+          if (item && targets.length < MAX_NODE_TYPES_FILES) {
+            targets.push(item);
           }
         }
       } catch {
         // ignore
       }
+    }
+
+    for (let i = 0; i < targets.length; i += BATCH) {
+      await Promise.all(
+        targets.slice(i, i + BATCH).map(({ path, dep }) =>
+          this.indexFile(vscode.Uri.file(path), 512_000, dep, true)),
+      );
     }
   }
 

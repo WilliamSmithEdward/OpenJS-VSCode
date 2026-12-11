@@ -26,7 +26,9 @@ export function parseInspectorUrl(stderr: string): string | undefined {
 /** Converts a local filesystem path to a `file://` URL regex for CDP `setBreakpointByUrl`. */
 export function pathToUrlRegex(fsPath: string): string {
   const url = pathToFileURL(fsPath).href;
-  return url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return escaped.replace(/^file:\/\/\/([A-Za-z]):\//, (_m, d: string) =>
+    `file:///[${d.toLowerCase()}${d.toUpperCase()}]:/`);
 }
 
 /** Converts a CDP script `url` (`file:///...`) back to a local filesystem path. */

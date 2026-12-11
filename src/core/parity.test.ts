@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { codeActions } from './actions';
+import { pathToUrlRegex } from './cdp';
 import { check } from './checks';
+import { format } from './format';
 import { parseEnvKeys } from './frameworks';
 import { Index } from './index';
 import { parseJsDoc } from './jsdoc';
@@ -13,6 +16,7 @@ import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson, parseEslintJson } from './tools';
+import { extractPackageTypesEntry } from './tsconfig';
 import { versionErrors } from './versions';
 import { mayMention, wordFilter } from './words';
 
@@ -548,6 +552,56 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
       { filePath: 'src/b.ts', messages: [{ line: 3, column: 5, message: 'No console', ruleId: 'no-console', severity: 1 }] },
     ])}`);
     expect(eslint[0]).toMatchObject({ file: 'src/b.ts', line: 2, column: 4, code: 'no-console', severity: 'warning' });
+  });
+
+  it('extracts conditional package exports types, formats glob/backtick strings safely, and builds case-insensitive Windows CDP URL regexes', () => {
+    expect(extractPackageTypesEntry({ types: './dist/index.d.ts' })).toBe('./dist/index.d.ts');
+    expect(extractPackageTypesEntry({ typings: './index.d.ts' })).toBe('./index.d.ts');
+    expect(extractPackageTypesEntry({
+      exports: { '.': { types: './dist/root.d.ts', import: './dist/root.mjs' } },
+    })).toBe('./dist/root.d.ts');
+    expect(extractPackageTypesEntry({
+      exports: {
+        '.': {
+          import: { types: './dist/index.d.mts', default: './dist/index.mjs' },
+          require: { types: './dist/index.d.cts', default: './dist/index.cjs' },
+        },
+      },
+    })).toBe('./dist/index.d.mts');
+    expect(extractPackageTypesEntry({
+      exports: { types: './shorthand.d.ts', default: './shorthand.js' },
+    })).toBe('./shorthand.d.ts');
+    expect(extractPackageTypesEntry({
+      exports: { './sub': { types: './sub.d.ts' } },
+    })).toBeUndefined();
+
+    const unformatted = [
+      `function match() {`,
+      `const glob = '**/*';`,
+      `const bt = '\`';`,
+      `// comment with /* and \``,
+      `return glob + bt;`,
+      `}`,
+    ].join('\n');
+    const formatted = format(unformatted);
+    expect(formatted).toBe([
+      `function match() {`,
+      `  const glob = '**/*';`,
+      `  const bt = '\`';`,
+      `  // comment with /* and \``,
+      `  return glob + bt;`,
+      `}`,
+      ``,
+    ].join('\n'));
+
+    const here = join(__dirname, 'parity.test.ts');
+    const re = new RegExp(pathToUrlRegex(here));
+    expect(re.test(pathToFileURL(here).href)).toBe(true);
+    if (process.platform === 'win32') {
+      const winRe = new RegExp(pathToUrlRegex('f:\\GitHub\\app.ts'));
+      expect(winRe.test('file:///f:/GitHub/app.ts')).toBe(true);
+      expect(winRe.test('file:///F:/GitHub/app.ts')).toBe(true);
+    }
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

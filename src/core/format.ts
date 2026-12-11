@@ -12,6 +12,13 @@ export interface FormatOptions {
   insertSpaces: boolean;
 }
 
+function isUnterminatedTemplate(text: string): boolean {
+  if (text.length < 2 || !text.endsWith('`')) return true;
+  let slashes = 0;
+  for (let i = text.length - 2; i >= 0 && text.charCodeAt(i) === 92; i--) slashes++;
+  return slashes % 2 === 1;
+}
+
 export function format(src: string, options: FormatOptions = { tabSize: 2, insertSpaces: true }): string | undefined {
   const indentUnit = options.insertSpaces ? ' '.repeat(options.tabSize) : '\t';
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
@@ -56,7 +63,7 @@ export function format(src: string, options: FormatOptions = { tabSize: 2, inser
     out.push(`${indentUnit.repeat(effectiveLevel)}${trimmed}`);
 
     // Update nesting level using tokenized line (ignores brackets in strings/comments)
-    const { tokens } = lex(trimmed);
+    const { tokens, comments } = lex(trimmed);
     for (const tok of tokens) {
       if (tok.kind === 'punct') {
         if (tok.text === '{' || tok.text === '[' || tok.text === '(') level++;
@@ -64,9 +71,18 @@ export function format(src: string, options: FormatOptions = { tabSize: 2, inser
       }
     }
     // Check if a block comment or multi-line template started and didn't close on this line
-    if (trimmed.includes('/*') && !trimmed.includes('*/')) inBlockComment = true;
-    const backticks = (trimmed.match(/(?<!\\)`/g) ?? []).length;
-    if (backticks % 2 === 1) inTemplate = true;
+    const lastComment = comments[comments.length - 1];
+    if (lastComment && (lastComment.kind === 'block' || lastComment.kind === 'jsdoc')) {
+      if (lastComment.text.length < 4 || !lastComment.text.endsWith('*/')) {
+        inBlockComment = true;
+      }
+    }
+    if (!inBlockComment) {
+      const lastTok = tokens.length >= 2 ? tokens[tokens.length - 2] : undefined;
+      if (lastTok && (lastTok.kind === 'templateNoSub' || lastTok.kind === 'templateTail')) {
+        if (isUnterminatedTemplate(lastTok.text)) inTemplate = true;
+      }
+    }
   }
 
   let formatted = out.join(eol);
