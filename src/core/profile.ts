@@ -83,11 +83,12 @@ export function parseCpuProfile(jsonText: string): ParsedProfile | undefined {
       }
     }
 
-    // Aggregate inclusive time by walking up parent pointers
+    // Aggregate inclusive time by walking up parent pointers (reusing one Set to avoid per-node allocations)
     const inclusiveTime = new Map<number, number>();
+    const visited = new Set<number>();
     for (const [id, dt] of selfTime.entries()) {
       let cur: number | undefined = id;
-      const visited = new Set<number>();
+      visited.clear();
       while (cur !== undefined && !visited.has(cur)) {
         visited.add(cur);
         inclusiveTime.set(cur, (inclusiveTime.get(cur) ?? 0) + dt);

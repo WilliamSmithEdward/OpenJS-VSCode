@@ -12,7 +12,7 @@ import { folds, importLinks } from './ranges';
 import { docsPage, openDoc, Service } from './service';
 import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
-import { parseBiomeJson } from './tools';
+import { parseBiomeJson, parseEslintJson } from './tools';
 import { versionErrors } from './versions';
 import { mayMention, wordFilter } from './words';
 
@@ -527,6 +527,27 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     const stmtEnd = stmtStart + "const data = readFileSync('a', 'utf8');".length;
     const wrapActs = codeActions(doc, { start: stmtStart, end: stmtEnd }, [], service);
     expect(wrapActs.some((a) => a.title === 'Wrap in try / catch' && a.edits[0]?.text.includes('try {'))).toBe(true);
+  });
+
+  it('maps Biome byte spans to exact line/column and tolerates non-JSON preamble in ESLint/Biome output', () => {
+    const biome = parseBiomeJson(`(node:1) Warning: experimental\n${JSON.stringify({
+      diagnostics: [{
+        category: 'lint/style/noVar',
+        severity: 'error',
+        description: 'Use let or const',
+        location: {
+          path: { file: 'src/a.ts' },
+          sourceCode: 'const ok = 1;\n  var bad = 2;\n',
+          span: [16, 19],
+        },
+      }],
+    })}`);
+    expect(biome[0]).toMatchObject({ file: 'src/a.ts', line: 1, column: 2, endLine: 1, endColumn: 5, source: 'Biome' });
+
+    const eslint = parseEslintJson(`(node:1) Warning: noisy\n${JSON.stringify([
+      { filePath: 'src/b.ts', messages: [{ line: 3, column: 5, message: 'No console', ruleId: 'no-console', severity: 1 }] },
+    ])}`);
+    expect(eslint[0]).toMatchObject({ file: 'src/b.ts', line: 2, column: 4, code: 'no-console', severity: 'warning' });
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

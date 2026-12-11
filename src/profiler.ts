@@ -43,7 +43,8 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
     for (const [line, us] of byLine.entries()) {
       const idx = line - 1;
       if (idx < 0 || idx >= editor.document.lineCount) continue;
-      const cost = formatMicros(us);
+      const pct = current.totalUs > 0 ? Math.round((us / current.totalUs) * 100) : 0;
+      const cost = pct >= 1 ? `${formatMicros(us)} (${pct}%)` : formatMicros(us);
       const end = editor.document.lineAt(idx).range.end;
       decos.push({ range: new vscode.Range(end, end), renderOptions: { after: { contentText: cost } } });
       records.push(`${line}: ${cost}`);

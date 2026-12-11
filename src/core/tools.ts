@@ -14,9 +14,22 @@ export interface ExternalDiagnostic {
   source: string;
 }
 
+function offsetToLineCol(src: string, offset: number): { line: number; column: number } {
+  const clamped = Math.max(0, Math.min(offset, src.length));
+  let line = 0;
+  let lastNl = -1;
+  for (let i = src.indexOf('\n'); i >= 0 && i < clamped; i = src.indexOf('\n', i + 1)) {
+    line++;
+    lastNl = i;
+  }
+  return { line, column: clamped - lastNl - 1 };
+}
+
 export function parseEslintJson(stdout: string): ExternalDiagnostic[] {
+  const start = stdout.indexOf('[');
+  if (start === -1) return [];
   try {
-    const reports = JSON.parse(stdout) as {
+    const reports = JSON.parse(stdout.slice(start)) as {
       filePath: string;
       messages: { line?: number; column?: number; endLine?: number; endColumn?: number; message: string; ruleId?: string; severity: number }[];
     }[];
@@ -43,8 +56,10 @@ export function parseEslintJson(stdout: string): ExternalDiagnostic[] {
 }
 
 export function parseOxlintJson(stdout: string): ExternalDiagnostic[] {
+  const start = stdout.indexOf('{');
+  if (start === -1) return [];
   try {
-    const parsed = JSON.parse(stdout) as {
+    const parsed = JSON.parse(stdout.slice(start)) as {
       diagnostics?: {
         message: string;
         code?: string;
@@ -73,21 +88,39 @@ export function parseOxlintJson(stdout: string): ExternalDiagnostic[] {
 }
 
 export function parseBiomeJson(stdout: string): ExternalDiagnostic[] {
+  const start = stdout.indexOf('{');
+  if (start === -1) return [];
   try {
-    const parsed = JSON.parse(stdout) as {
+    const parsed = JSON.parse(stdout.slice(start)) as {
       diagnostics?: {
         category?: string;
         severity?: string;
         description?: string;
-        location?: { path?: { file?: string }; span?: [number, number] };
+        location?: { path?: { file?: string }; span?: [number, number]; sourceCode?: string };
       }[];
     };
     const out: ExternalDiagnostic[] = [];
     for (const d of parsed.diagnostics ?? []) {
+      let line = 0;
+      let column = 0;
+      let endLine: number | undefined;
+      let endColumn: number | undefined;
+      const src = d.location?.sourceCode;
+      const span = d.location?.span;
+      if (typeof src === 'string' && Array.isArray(span) && span.length >= 2) {
+        const s = offsetToLineCol(src, span[0]);
+        const e = offsetToLineCol(src, span[1]);
+        line = s.line;
+        column = s.column;
+        endLine = e.line;
+        endColumn = e.column;
+      }
       out.push({
         file: d.location?.path?.file ?? '',
-        line: 0,
-        column: 0,
+        line,
+        column,
+        endLine,
+        endColumn,
         message: d.description ?? d.category ?? 'Biome diagnostic',
         code: d.category,
         severity: d.severity === 'error' ? 'error' : 'warning',
