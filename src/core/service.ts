@@ -447,9 +447,29 @@ export class Service {
           collectPatternBindings(d.id, list, node, d.type?.text, node.left.declKind === 'const');
           const hit = list.find((b) => b.name === name);
           if (hit) {
-            if (needType && !hit.type && node.kind === 'ForOf') {
-              const rhsType = this.inferExprType(doc, node.right, path);
-              if (rhsType?.endsWith('[]')) hit.type = rhsType.slice(0, -2);
+            if (needType && !hit.type) {
+              if (node.kind === 'ForIn') {
+                hit.type = 'string';
+              } else {
+                const rhsType = this.inferExprType(doc, node.right, path);
+                if (rhsType?.endsWith('[]')) {
+                  hit.type = rhsType.slice(0, -2);
+                } else if (rhsType === 'string') {
+                  hit.type = 'string';
+                } else if (rhsType) {
+                  const iterMatch = /^(?:Set|Iterable|AsyncIterable|ReadonlyArray|Array)<(.+)>$/.exec(rhsType);
+                  if (iterMatch) {
+                    hit.type = iterMatch[1].trim();
+                  } else if (d.id.kind === 'ArrayPattern') {
+                    const mapMatch = /^Map<([^,]+),\s*(.+)>$/.exec(rhsType);
+                    if (mapMatch) {
+                      const idx = d.id.items.findIndex((it) => it?.kind === 'Ident' && it.name === hit.name);
+                      if (idx === 0) hit.type = mapMatch[1].trim();
+                      else if (idx === 1) hit.type = mapMatch[2].trim();
+                    }
+                  }
+                }
+              }
             }
             return hit;
           }
@@ -954,6 +974,25 @@ export class Service {
   hover(doc: Doc, offset: number): HoverInfo | undefined {
     const resolved = this.resolve(doc, offset, true);
     if (resolved) {
+      if (resolved.moduleSpec) {
+        const files = this.index.resolveModule(doc.info, resolved.moduleSpec);
+        const exported = files[0]?.symbols.filter((s) => s.exported).map((s) => s.name) ?? [];
+        const parts: string[] = [];
+        if (files[0]?.relPath) parts.push(`File: \`${files[0].relPath}\``);
+        if (exported.length > 0) {
+          const shown = exported.slice(0, 8).map((n) => `\`${n}\``).join(', ');
+          parts.push(`Exports: ${shown}${exported.length > 8 ? ', ...' : ''}`);
+        }
+        const docsUrl = resolved.moduleSpec.startsWith('node:')
+          ? `https://nodejs.org/api/${resolved.moduleSpec.slice(5).split('/')[0]}.html`
+          : undefined;
+        return {
+          signature: `module "${resolved.moduleSpec}"`,
+          summary: parts.length > 0 ? parts.join('  \n') : undefined,
+          docsUrl,
+          range: resolved.range,
+        };
+      }
       if (resolved.syms.length > 0) {
         const sym = resolved.syms[0];
         let effectiveSym = sym;
