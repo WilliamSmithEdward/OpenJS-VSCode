@@ -46,11 +46,21 @@ export function registerPkgJson(): vscode.Disposable[] {
         const pkgFile = join(folder.uri.fsPath, 'node_modules', pkgName, 'package.json');
         if (!existsSync(pkgFile)) return undefined;
         try {
-          const data = JSON.parse(readFileSync(pkgFile, 'utf8')) as { version?: string; description?: string };
+          const data = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
+            version?: string;
+            description?: string;
+            license?: string;
+            homepage?: string;
+          };
           const md = new vscode.MarkdownString();
-          md.appendMarkdown(`**${pkgName}** \`${data.version ?? 'unknown'}\``);
+          const lic = typeof data.license === 'string' && data.license ? ` · ${data.license}` : '';
+          md.appendMarkdown(`**${pkgName}** \`${data.version ?? 'unknown'}\`${lic}`);
           if (data.description) md.appendMarkdown(`\n\n${data.description}`);
-          md.appendMarkdown(`\n\n[npm](https://www.npmjs.com/package/${encodeURIComponent(pkgName)})`);
+          const links = [`[npm](https://www.npmjs.com/package/${encodeURIComponent(pkgName)})`];
+          if (typeof data.homepage === 'string' && /^https?:\/\//i.test(data.homepage)) {
+            links.push(`[Homepage](${data.homepage})`);
+          }
+          md.appendMarkdown(`\n\n${links.join(' · ')}`);
           return new vscode.Hover(md, range);
         } catch {
           return undefined;

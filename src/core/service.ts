@@ -389,6 +389,22 @@ export class Service {
           collectPatternBindings(p.pattern, list, node, p.type?.text, false, true);
           const hit = list.find((b) => b.name === name);
           if (hit) {
+            // Inherit JSDoc `@param {Type}` types for plain JS / .mjs function & method parameters
+            if (needType && !hit.type) {
+              for (const s of doc.info.symbols) {
+                if (s.start === node.start && s.params?.[pIdx]?.type) {
+                  hit.type = s.params[pIdx].type;
+                  break;
+                }
+                for (const m of s.members ?? []) {
+                  if (m.start === node.start && m.params?.[pIdx]?.type) {
+                    hit.type = m.params[pIdx].type;
+                    break;
+                  }
+                }
+                if (hit.type) break;
+              }
+            }
             // Infer element type for first parameter of array callbacks (`items.map((item) => ...)`)
             if (needType && !hit.type && pIdx === 0 && (node.kind === 'ArrowFunction' || node.kind === 'FunctionExpr')) {
               const callNode = path[i - 1];
@@ -646,7 +662,12 @@ export class Service {
       }
       case 'Call': {
         if (expr.callee.kind === 'Ident') {
-          const syms = this.resolveName(doc, expr.callee.name);
+          const calleeName = expr.callee.name;
+          if (calleeName === 'String') return 'string';
+          if (calleeName === 'Number') return 'number';
+          if (calleeName === 'Boolean') return 'boolean';
+          if (calleeName === 'BigInt') return 'bigint';
+          const syms = this.resolveName(doc, calleeName);
           if (syms[0]) return syms[0].type ?? this.inferReturnType(doc, syms[0]);
         } else if (expr.callee.kind === 'Member' && !expr.callee.computed && expr.callee.property.kind === 'Ident') {
           const propName = expr.callee.property.name;

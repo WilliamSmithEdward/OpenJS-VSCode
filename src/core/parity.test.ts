@@ -443,6 +443,47 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(mayMention(wordFilter(src), '#secret')).toBe(true);
   });
 
+  it('infers JSDoc @param types in plain .mjs, primitive coercions, and offers remove-unused/strict-eq/flip-if actions', () => {
+    const index = new Index();
+    const esSrc = readFileSync(join(__dirname, '..', '..', 'stubs', 'es.d.ts'), 'utf8');
+    index.set(openDoc('file:///stubs/es.d.ts', esSrc, 'es.d.ts', '').info);
+
+    const src = [
+      `/**`,
+      ` * @param {string} raw Input text.`,
+      ` */`,
+      `export function normalize(raw, val) {`,
+      `  const dead = 1;`,
+      `  const s = String(val).trim();`,
+      `  if (raw == s) {`,
+      `    return raw.trim();`,
+      `  } else {`,
+      `    return s;`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/norm.mjs', src, 'src/norm.mjs', 'src/norm');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    expect(service.hover(doc, src.indexOf('raw.trim()') + 1)?.signature).toBe('(parameter) raw: string');
+    expect(service.hover(doc, src.indexOf('raw.trim()') + 'raw.'.length + 1)?.signature).toBe('(method) String.trim(): string');
+    expect(service.hover(doc, src.indexOf('String(val).trim()') + 'String(val).'.length + 1)?.signature).toBe('(method) String.trim(): string');
+
+    const probs = check(doc, service);
+    const deadOff = src.indexOf('dead');
+    const deadActs = codeActions(doc, { start: deadOff, end: deadOff + 4 }, probs, service);
+    expect(deadActs.some((a) => a.title === "Remove unused variable 'dead'")).toBe(true);
+
+    const eqOff = src.indexOf('raw == s') + 4;
+    const eqActs = codeActions(doc, { start: eqOff, end: eqOff }, probs, service);
+    expect(eqActs.some((a) => a.title === "Convert '==' to '==='")).toBe(true);
+
+    const ifOff = src.indexOf('if (raw == s)');
+    const ifActs = codeActions(doc, { start: ifOff, end: ifOff + 2 }, probs, service);
+    expect(ifActs.some((a) => a.title === "Flip 'if' / 'else' branches" && a.edits[0]?.text === 'raw != s')).toBe(true);
+  });
+
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
     const stubsDir = join(__dirname, '..', '..', 'stubs');
     for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {

@@ -3,7 +3,7 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
 import type { Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
@@ -110,6 +110,18 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
           kind: 'quickfix',
           edits: [{ start: p.start, end: p.end, text: `_${name}` }],
           isPreferred: true,
+        });
+      }
+      const pPath = pathAt(doc.program, p.start);
+      const decl = [...pPath].reverse().find((n): n is VarDecl => n.kind === 'VarDecl' && n.decls.length === 1);
+      if (decl) {
+        const lineStartDel = doc.src.lastIndexOf('\n', decl.start) + 1;
+        const lineEndDel = doc.src.indexOf('\n', decl.end);
+        const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : decl.end;
+        out.push({
+          title: `Remove unused variable '${name}'`,
+          kind: 'quickfix',
+          edits: [{ start: lineStartDel, end: delEnd, text: '' }],
         });
       }
     }
@@ -425,6 +437,53 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
         edits: [{ start: arrow.body.start, end: arrow.body.end, text: concise }],
       });
     }
+  }
+
+  // 4g. Quick fix / Refactor: Convert loose equality (`==` / `!=`) to strict (`===` / `!==`)
+  const looseEq = [...path].reverse().find((n): n is BinaryExpr => n.kind === 'Binary' && (n.op === '==' || n.op === '!='));
+  if (looseEq) {
+    const strictOp = looseEq.op === '==' ? '===' : '!==';
+    const opIdx = doc.src.indexOf(looseEq.op, looseEq.left.end);
+    if (opIdx >= 0 && opIdx < looseEq.right.start) {
+      out.push({
+        title: `Convert '${looseEq.op}' to '${strictOp}'`,
+        kind: 'quickfix',
+        edits: [{ start: opIdx, end: opIdx + 2, text: strictOp }],
+      });
+    }
+  }
+
+  // 4h. Refactor: Flip `if (cond) { A } else { B }` branches
+  const ifNode = [...path].reverse().find((n): n is IfStmt => n.kind === 'If' && Boolean(n.alternate) && n.alternate!.kind === 'Block');
+  if (ifNode && ifNode.alternate && range.start <= ifNode.consequent.start) {
+    const invertTest = (e: Expr): string => {
+      if (e.kind === 'Unary' && e.op === '!') {
+        return doc.src.slice(e.operand.start, e.operand.end);
+      }
+      if (e.kind === 'Binary') {
+        const flipped: Record<string, string> = {
+          '===': '!==', '!==': '===', '==': '!=', '!=': '==',
+          '<': '>=', '<=': '>', '>': '<=', '>=': '<',
+        };
+        if (flipped[e.op]) {
+          return `${doc.src.slice(e.left.start, e.left.end)} ${flipped[e.op]} ${doc.src.slice(e.right.start, e.right.end)}`;
+        }
+      }
+      const raw = doc.src.slice(e.start, e.end);
+      return e.kind === 'Ident' || e.kind === 'Call' || e.kind === 'Member' ? `!${raw}` : `!(${raw})`;
+    };
+    const inverted = invertTest(ifNode.test);
+    const consText = doc.src.slice(ifNode.consequent.start, ifNode.consequent.end);
+    const altText = doc.src.slice(ifNode.alternate.start, ifNode.alternate.end);
+    out.push({
+      title: "Flip 'if' / 'else' branches",
+      kind: 'refactor',
+      edits: [
+        { start: ifNode.test.start, end: ifNode.test.end, text: inverted },
+        { start: ifNode.consequent.start, end: ifNode.consequent.end, text: altText },
+        { start: ifNode.alternate.start, end: ifNode.alternate.end, text: consText },
+      ],
+    });
   }
 
   // 5. Refactor: Extract selected expression to `const` variable
