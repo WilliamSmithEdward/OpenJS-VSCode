@@ -806,8 +806,8 @@ export class Service {
   }
 
   /** Resolves the symbol or local binding under `offset`. */
-  resolve(doc: Doc, offset: number, inferLocalType = false): Resolved | undefined {
-    const path = pathAt(doc.program, offset);
+  resolve(doc: Doc, offset: number, inferLocalType = false, existingPath?: readonly Node[]): Resolved | undefined {
+    const path = existingPath ?? pathAt(doc.program, offset);
     const leaf = path[path.length - 1];
     if (!leaf) return undefined;
 
@@ -1360,8 +1360,7 @@ export class Service {
       if (offset > arg.end) activeParam++;
     }
     if (activeParam >= sym.params.length && sym.params.length > 0) {
-      const last = sym.params[sym.params.length - 1];
-      activeParam = last.rest ? sym.params.length - 1 : sym.params.length - 1;
+      activeParam = sym.params.length - 1;
     }
 
     return {
@@ -1379,37 +1378,41 @@ export class Service {
   referencesInDoc(doc: Doc, targetName: string, scopeNode?: Node): { uri: string; start: number; end: number }[] {
     const out: { uri: string; start: number; end: number }[] = [];
     const root = scopeNode ?? doc.program;
-    walk(root, (node) => {
-      if (node.kind === 'Ident' && node.name === targetName) {
+    walkWithPath(root, (node, path) => {
+      if ((node.kind === 'Ident' || node.kind === 'PrivateIdent') && node.name === targetName) {
+        if (scopeNode) {
+          const parent = path[path.length - 2];
+          // Do not treat `obj.name` or non-shorthand `{ name: 1 }` as references to a local variable `name`.
+          if (parent?.kind === 'Member' && !parent.computed && parent.property === node) return;
+          if (parent?.kind === 'Prop' && !parent.computed && !parent.shorthand && parent.key === node) return;
+        }
         out.push({ uri: doc.uri, start: node.start, end: node.end });
       }
     });
     return out;
   }
 
-  /** Document highlights with read/write classification. */
+  /** Document highlights with read/write classification (single-pass). */
   highlights(doc: Doc, offset: number): HighlightInfo[] {
     const resolved = this.resolve(doc, offset);
     const name = resolved?.local?.name ?? resolved?.syms[0]?.name;
     if (!name) return [];
+    const isLocal = Boolean(resolved?.local);
     const root = resolved?.local?.scopeNode ?? doc.program;
-    const writes = new Set<number>();
-    walk(root, (node) => {
-      if (node.kind === 'Assign' && node.left.kind === 'Ident' && node.left.name === name) {
-        writes.add(node.left.start);
-      } else if (node.kind === 'Update' && node.operand.kind === 'Ident' && node.operand.name === name) {
-        writes.add(node.operand.start);
-      } else if (node.kind === 'VarDeclarator' && node.id.kind === 'Ident' && node.id.name === name) {
-        writes.add(node.id.start);
-      } else if (node.kind === 'Param' && node.pattern.kind === 'Ident' && node.pattern.name === name) {
-        writes.add(node.pattern.start);
-      }
-    });
     const out: HighlightInfo[] = [];
-    walk(root, (node) => {
-      if (node.kind === 'Ident' && node.name === name) {
-        out.push({ start: node.start, end: node.end, write: writes.has(node.start) || undefined });
+    walkWithPath(root, (node, path) => {
+      if ((node.kind !== 'Ident' && node.kind !== 'PrivateIdent') || node.name !== name) return;
+      const parent = path[path.length - 2];
+      if (isLocal) {
+        if (parent?.kind === 'Member' && !parent.computed && parent.property === node) return;
+        if (parent?.kind === 'Prop' && !parent.computed && !parent.shorthand && parent.key === node) return;
       }
+      const isWrite =
+        (parent?.kind === 'Assign' && parent.left === node) ||
+        (parent?.kind === 'Update' && parent.operand === node) ||
+        (parent?.kind === 'VarDeclarator' && parent.id === node) ||
+        (parent?.kind === 'Param' && parent.pattern === node);
+      out.push({ start: node.start, end: node.end, write: isWrite || undefined });
     });
     return out;
   }
@@ -1452,11 +1455,12 @@ export class Service {
   /** Outgoing calls made from within `sym`'s body. */
   outgoingCalls(doc: Doc, sym: Sym): CallSiteInfo[] {
     const out: CallSiteInfo[] = [];
-    walk(doc.program, (node) => {
+    walkWithPath(doc.program, (node, path) => {
       if (node.end < sym.start || node.start > sym.end) return false;
       if ((node.kind === 'Call' || node.kind === 'New') && node.start >= sym.start && node.end <= sym.end) {
-        const targetOffset = node.callee.kind === 'Member' ? node.callee.property.start : node.callee.start;
-        const resolved = this.resolve(doc, targetOffset);
+        const target = node.callee.kind === 'Member' ? node.callee.property : node.callee;
+        const callPath = node.callee.kind === 'Member' ? [...path, node.callee, target] : [...path, target];
+        const resolved = this.resolve(doc, target.start, false, callPath);
         const callee = resolved?.syms[0];
         if (callee && callee.fqn !== sym.fqn) {
           out.push({ callee, span: { start: node.callee.start, end: node.callee.end } });
@@ -1480,7 +1484,7 @@ export class Service {
       }
       return undefined;
     };
-    walk(doc.program, (node) => {
+    walkWithPath(doc.program, (node, path) => {
       if (node.kind !== 'Call' && node.kind !== 'New') return;
       const ident = node.callee.kind === 'Ident'
         ? node.callee
@@ -1488,7 +1492,8 @@ export class Service {
           ? node.callee.property
           : undefined;
       if (!ident || ident.name !== targetSym.name) return;
-      const resolved = this.resolve(doc, ident.start);
+      const callPath = node.callee.kind === 'Member' ? [...path, node.callee, ident] : [...path, ident];
+      const resolved = this.resolve(doc, ident.start, false, callPath);
       if (resolved?.syms.some((s) => s.fqn === targetSym.fqn)) {
         out.push({ caller: enclosingAt(node.start), span: { start: ident.start, end: ident.end } });
       }

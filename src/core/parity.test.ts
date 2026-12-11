@@ -14,6 +14,7 @@ import { scanStimulusTemplate, stimulusIdentifier } from './stimulus';
 import { companionPaths, discoverTests, parseTapOutput, starterTestSource } from './testrunner';
 import { parseBiomeJson } from './tools';
 import { versionErrors } from './versions';
+import { mayMention, wordFilter } from './words';
 
 describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP', () => {
   it('computes Type Hierarchy supertypes/subtypes and Call Hierarchy incoming/outgoing', () => {
@@ -411,6 +412,35 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(service.hover(testDoc, testSrc.indexOf('assert.equal') + 1)?.signature).toBe("import assert from 'node:assert/strict'");
     expect(service.hover(testDoc, testSrc.indexOf('equal(') + 1)?.signature).toContain('function equal');
     expect(service.signatureHelp(testDoc, testSrc.indexOf('assert.equal(') + 'assert.equal('.length)?.params.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('excludes unrelated member/object keys from local rename/highlights and supports #private identifiers', () => {
+    const index = new Index();
+    const src = [
+      `class Vault {`,
+      `  #secret = 42;`,
+      `  read(obj: { name: string }) {`,
+      `    const name = 'local';`,
+      `    const record = { name: obj.name, label: name };`,
+      `    return this.#secret + record.label.length;`,
+      `  }`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/vault.ts', src, 'src/vault.ts', 'src/vault');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const localNameOff = src.indexOf("const name = 'local'") + 'const '.length;
+    const hl = service.highlights(doc, localNameOff + 1);
+    // Should match ONLY `const name` and `label: name` (2 occurrences), NOT `obj.name` or `{ name: ... }`!
+    expect(hl.length).toBe(2);
+    expect(hl.filter((h) => h.write).length).toBe(1);
+
+    const secretOff = src.indexOf('#secret = 42');
+    const privRefs = service.referencesInDoc(doc, '#secret');
+    expect(privRefs.length).toBe(2);
+    expect(service.highlights(doc, secretOff + 1).length).toBe(2);
+    expect(mayMention(wordFilter(src), '#secret')).toBe(true);
   });
 
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {

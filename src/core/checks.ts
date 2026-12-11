@@ -4,7 +4,7 @@
  * Every rule follows "say nothing rather than guess" and supports inline
  * suppression via `// openjs-ignore [code]` and `// openjs-ignore-next-line [code]`.
  */
-import { walk, type Span, type Stmt } from './ast';
+import { walkWithPath, type Span, type Stmt } from './ast';
 import type { Doc, Service } from './service';
 
 export type ProblemSeverity = 'error' | 'warning' | 'information' | 'hint';
@@ -69,7 +69,7 @@ export function check(doc: Doc, service: Service): Problem[] {
   // Count all identifier occurrences once (O(n)) for unused-import & unused-variable
   const identCounts = new Map<string, number>();
   const exportedNames = new Set(doc.info.symbols.filter((s) => s.exported).map((s) => s.name));
-  walk(doc.program, (node) => {
+  walkWithPath(doc.program, (node) => {
     if (node.kind === 'Ident' && node.name) {
       identCounts.set(node.name, (identCounts.get(node.name) ?? 0) + 1);
     }
@@ -115,7 +115,7 @@ export function check(doc: Doc, service: Service): Problem[] {
     }
   };
 
-  walk(doc.program, (node) => {
+  walkWithPath(doc.program, (node, path) => {
     if (node.kind === 'Block' || node.kind === 'Program') {
       checkStmtList(node.body);
     } else if (node.kind === 'SwitchCase') {
@@ -209,7 +209,7 @@ export function check(doc: Doc, service: Service): Problem[] {
 
     // 6. Deprecated symbol usage (O(1) pre-filtered via `index.hasDeprecatedName`)
     if (node.kind === 'Ident' && node.name && service.index.hasDeprecatedName(node.name)) {
-      const resolved = service.resolve(doc, node.start);
+      const resolved = service.resolve(doc, node.start, false, path);
       const sym = resolved?.syms[0];
       if (sym?.deprecated && !(sym.uri === doc.uri && sym.nameStart === node.start)) {
         raw.push({
