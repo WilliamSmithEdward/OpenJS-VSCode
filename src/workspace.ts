@@ -373,7 +373,10 @@ export class Workspace implements vscode.Disposable {
 
   private async loadTsConfig(): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) return;
+    if (!folder) {
+      this.index.tsconfig = {};
+      return;
+    }
     for (const name of ['tsconfig.json', 'jsconfig.json']) {
       const p = join(folder.uri.fsPath, name);
       if (existsSync(p)) {
@@ -386,6 +389,7 @@ export class Workspace implements vscode.Disposable {
         }
       }
     }
+    this.index.tsconfig = {};
   }
 
   private async indexNodeModulesTypes(): Promise<void> {
@@ -490,7 +494,7 @@ export class Workspace implements vscode.Disposable {
 
       // 3. Open editors win over disk
       for (const doc of vscode.workspace.textDocuments) {
-        if (JS_TS_LANGS.has(doc.languageId)) this.doc(doc);
+        if (isJsTsDocument(doc)) this.doc(doc);
       }
 
       // 4. Optional `node_modules/@types/*` entry stubs
