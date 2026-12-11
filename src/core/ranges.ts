@@ -104,7 +104,7 @@ export function importLinks(doc: Doc): DocumentLinkInfo[] {
     } else if (
       node.kind === 'Call' &&
       node.callee.kind === 'Ident' &&
-      node.callee.name === 'import' &&
+      (node.callee.name === 'import' || node.callee.name === 'require') &&
       node.args[0]?.kind === 'Literal' &&
       node.args[0].type === 'string'
     ) {

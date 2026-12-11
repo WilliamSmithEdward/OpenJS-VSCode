@@ -10,8 +10,19 @@ export function pasteImportEdits(fromDoc: Doc, copiedText: string, toDoc: Doc, s
   if (fromDoc.uri === toDoc.uri) return [];
   const { tokens } = lex(copiedText);
   const usedIdents = new Set<string>();
-  for (const t of tokens) {
-    if (t.kind === 'ident') usedIdents.add(t.text);
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const t = tokens[idx];
+    if (t.kind !== 'ident') continue;
+    const prev = idx > 0 ? tokens[idx - 1] : undefined;
+    const next = idx + 1 < tokens.length ? tokens[idx + 1] : undefined;
+    if (prev?.kind === 'punct' && (prev.text === '.' || prev.text === '?.')) continue;
+    if (
+      next?.kind === 'punct' && next.text === ':' &&
+      prev?.kind === 'punct' && (prev.text === '{' || prev.text === ',')
+    ) {
+      continue;
+    }
+    usedIdents.add(t.text);
   }
   if (usedIdents.size === 0) return [];
 

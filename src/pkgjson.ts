@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
+import { findPackageJsonScripts } from './core/tsconfig';
 import { detectPackageManager } from './launchpad';
 
 const PKG_SELECTOR: vscode.DocumentSelector = { pattern: '**/package.json' };
@@ -17,19 +18,13 @@ export function registerPkgJson(): vscode.Disposable[] {
         if (!vscode.workspace.isTrusted) return [];
         const text = document.getText();
         const lenses: vscode.CodeLens[] = [];
-        const scriptsMatch = /"scripts"\s*:\s*\{([\s\S]*?)\}/.exec(text);
-        if (!scriptsMatch) return lenses;
-        const blockStart = scriptsMatch.index + scriptsMatch[0].indexOf('{') + 1;
-        const body = scriptsMatch[1];
-        const entryRe = /"([^"]+)"\s*:\s*"/g;
-        let m: RegExpExecArray | null;
-        while ((m = entryRe.exec(body)) !== null) {
-          const pos = document.positionAt(blockStart + m.index);
+        for (const entry of findPackageJsonScripts(text)) {
+          const pos = document.positionAt(entry.offset);
           lenses.push(
             new vscode.CodeLens(new vscode.Range(pos, pos), {
-              title: vscode.l10n.t('$(play) Run {0}', m[1]),
+              title: vscode.l10n.t('$(play) Run {0}', entry.name),
               command: 'openjs.runPkgScript',
-              arguments: [document.uri, m[1]],
+              arguments: [document.uri, entry.name],
             }),
           );
         }
@@ -44,7 +39,10 @@ export function registerPkgJson(): vscode.Disposable[] {
         const pkgName = document.getText(range).replace(/^"|"$/g, '');
         const folder = vscode.workspace.getWorkspaceFolder(document.uri);
         if (!folder) return undefined;
-        const pkgFile = join(folder.uri.fsPath, 'node_modules', pkgName, 'package.json');
+        const pkgDir = dirname(document.uri.fsPath);
+        const localPkgFile = join(pkgDir, 'node_modules', pkgName, 'package.json');
+        const rootPkgFile = join(folder.uri.fsPath, 'node_modules', pkgName, 'package.json');
+        const pkgFile = existsSync(localPkgFile) ? localPkgFile : rootPkgFile;
         if (!existsSync(pkgFile)) return undefined;
         try {
           const data = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
@@ -73,6 +71,7 @@ export function registerPkgJson(): vscode.Disposable[] {
       provideDocumentLinks(document) {
         const folder = vscode.workspace.getWorkspaceFolder(document.uri);
         if (!folder) return [];
+        const baseDir = dirname(document.uri.fsPath);
         const text = document.getText();
         const links: vscode.DocumentLink[] = [];
         const pathRe = /"(?:main|module|types|typings|icon|browser|svelte|source|default|import|require|node)"\s*:\s*"([^"]+)"|:\s*"(\.\/[^"]+)"/g;
@@ -81,7 +80,7 @@ export function registerPkgJson(): vscode.Disposable[] {
         while ((m = pathRe.exec(text)) !== null) {
           const rel = m[1] ?? m[2];
           if (!rel || /^https?:\/\//i.test(rel) || rel.includes('*')) continue;
-          const full = join(folder.uri.fsPath, rel);
+          const full = join(baseDir, rel);
           if (!existsSync(full)) continue;
           const valOffset = m.index + m[0].lastIndexOf(rel);
           if (seen.has(valOffset)) continue;
@@ -122,13 +121,14 @@ export function registerPkgJson(): vscode.Disposable[] {
     vscode.commands.registerCommand('openjs.runPkgScript', async (uri: vscode.Uri, scriptName: string) => {
       if (!vscode.workspace.isTrusted) return;
       const folder = vscode.workspace.getWorkspaceFolder(uri);
-      const pm = detectPackageManager(folder?.uri.fsPath);
+      const pkgDir = dirname(uri.fsPath);
+      const pm = detectPackageManager(folder?.uri.fsPath ?? pkgDir);
       const task = new vscode.Task(
         { type: 'openjs', task: `script:${scriptName}` },
         folder ?? vscode.TaskScope.Workspace,
         `${pm.name} run ${scriptName}`,
         'OpenJS',
-        new vscode.ProcessExecution(pm.bin, ['run', scriptName], { cwd: folder?.uri.fsPath }),
+        new vscode.ProcessExecution(pm.bin, ['run', scriptName], { cwd: pkgDir }),
       );
       await vscode.tasks.executeTask(task);
     }),

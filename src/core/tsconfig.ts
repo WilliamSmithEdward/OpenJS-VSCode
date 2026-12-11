@@ -196,3 +196,98 @@ export function extractPackageTypesEntry(pkg: {
   const root = '.' in exp ? exp['.'] : exp;
   return extractConditionalTypes(root, 0);
 }
+
+/**
+ * Finds `"scripts"` entries and their character offsets in a `package.json`
+ * without breaking on `{}` braces or escaped quotes inside script values
+ * (such as `eslint '**\/*.{js,ts}'`).
+ */
+export function findPackageJsonScripts(src: string): { name: string; offset: number }[] {
+  const out: { name: string; offset: number }[] = [];
+  const len = src.length;
+  let i = 0;
+
+  const skipWs = (): void => {
+    while (i < len && (src.charCodeAt(i) <= 32)) i++;
+  };
+  const readString = (): { value: string; start: number } | undefined => {
+    if (i >= len || src.charCodeAt(i) !== 34) return undefined;
+    const start = i;
+    i++;
+    while (i < len) {
+      const c = src.charCodeAt(i);
+      if (c === 92) { i += 2; continue; }
+      if (c === 34) {
+        i++;
+        try {
+          return { value: JSON.parse(src.slice(start, i)) as string, start };
+        } catch {
+          return { value: src.slice(start + 1, i - 1), start };
+        }
+      }
+      i++;
+    }
+    return undefined;
+  };
+  const skipValue = (): void => {
+    skipWs();
+    if (i >= len) return;
+    const c = src.charCodeAt(i);
+    if (c === 34) { readString(); return; }
+    if (c === 123 || c === 91) {
+      let depth = 0;
+      while (i < len) {
+        const ch = src.charCodeAt(i);
+        if (ch === 34) { readString(); continue; }
+        if (ch === 123 || ch === 91) depth++;
+        else if (ch === 125 || ch === 93) {
+          depth--;
+          i++;
+          if (depth === 0) return;
+          continue;
+        }
+        i++;
+      }
+      return;
+    }
+    while (i < len && src[i] !== ',' && src[i] !== '}' && src[i] !== ']') i++;
+  };
+
+  skipWs();
+  if (src[i] !== '{') return out;
+  i++;
+  while (i < len) {
+    skipWs();
+    if (src[i] === '}') break;
+    if (src[i] === ',') { i++; continue; }
+    const key = readString();
+    if (!key) break;
+    skipWs();
+    if (src[i] !== ':') break;
+    i++;
+    skipWs();
+    if (key.value === 'scripts' && src[i] === '{') {
+      i++;
+      while (i < len) {
+        skipWs();
+        if (src[i] === '}') return out;
+        if (src[i] === ',') { i++; continue; }
+        const scriptKey = readString();
+        if (!scriptKey) return out;
+        skipWs();
+        if (src[i] !== ':') return out;
+        i++;
+        skipWs();
+        const val = readString();
+        if (val) {
+          out.push({ name: scriptKey.value, offset: scriptKey.start });
+        } else {
+          skipValue();
+        }
+      }
+      return out;
+    }
+    skipValue();
+  }
+  return out;
+}
