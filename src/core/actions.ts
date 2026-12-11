@@ -484,9 +484,26 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
         { start: ifNode.alternate.start, end: ifNode.alternate.end, text: consText },
       ],
     });
+    // Simplify `if (cond) { return true; } else { return false; }` -> `return Boolean(cond);` / `return cond;`
+    const boolReturn = (blk: typeof ifNode.consequent): boolean | undefined => {
+      if (blk.kind !== 'Block' || blk.body.length !== 1 || blk.body[0].kind !== 'Return') return undefined;
+      const arg = blk.body[0].arg;
+      if (arg?.kind === 'Literal' && arg.type === 'boolean') return arg.raw === 'true';
+      return undefined;
+    };
+    const cBool = boolReturn(ifNode.consequent);
+    const aBool = boolReturn(ifNode.alternate);
+    if (cBool !== undefined && aBool !== undefined && cBool !== aBool) {
+      const expr = cBool ? doc.src.slice(ifNode.test.start, ifNode.test.end) : inverted;
+      out.push({
+        title: 'Simplify boolean return',
+        kind: 'refactor',
+        edits: [{ start: ifNode.start, end: ifNode.end, text: `return ${expr};` }],
+      });
+    }
   }
 
-  // 5. Refactor: Extract selected expression to `const` variable
+  // 5. Refactor: Extract selected expression to `const` variable / Wrap selection in `try / catch`
   if (range.end > range.start) {
     const selected = doc.src.slice(range.start, range.end).trim();
     if (selected.length > 0 && !selected.includes('\n') && !selected.includes(';')) {
@@ -499,6 +516,16 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
           { start: lineStart, end: lineStart, text: `${indent}const extracted = ${selected};\n` },
           { start: range.start, end: range.end, text: 'extracted' },
         ],
+      });
+    }
+    if (selected.length > 0 && (selected.includes(';') || selected.includes('\n'))) {
+      const lineStart = doc.src.lastIndexOf('\n', range.start) + 1;
+      const indent = /^\s*/.exec(doc.src.slice(lineStart))?.[0] ?? '';
+      const body = selected.split('\n').map((l) => `${indent}  ${l.trimStart()}`).join('\n');
+      out.push({
+        title: 'Wrap in try / catch',
+        kind: 'refactor',
+        edits: [{ start: range.start, end: range.end, text: `try {\n${body}\n${indent}} catch (error) {\n${indent}  \n${indent}}` }],
       });
     }
   }

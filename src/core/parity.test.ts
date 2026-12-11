@@ -484,6 +484,51 @@ describe('Parity features: hierarchy, highlights, return-type hints, Biome, TAP'
     expect(ifActs.some((a) => a.title === "Flip 'if' / 'else' branches" && a.edits[0]?.text === 'raw != s')).toBe(true);
   });
 
+  it('infers for..in / for..of Set/Map/string loops, hovers module specifiers, and offers boolean-return/try-catch refactors', () => {
+    const index = new Index();
+    index.set(openDoc('file:///src/lib.ts', 'export const FOO = 1;\nexport function bar() {}', 'src/lib.ts', 'src/lib').info);
+    const src = [
+      `import { FOO } from './lib';`,
+      `import { readFileSync } from 'node:fs';`,
+      `function loops(obj: Record<string, number>, ids: Set<number>, dict: Map<string, boolean>, text: string) {`,
+      `  for (const k in obj) { k; }`,
+      `  for (const id of ids) { id; }`,
+      `  for (const [mk, mv] of dict) { mk; mv; }`,
+      `  for (const ch of text) { ch; }`,
+      `  if (FOO > 0) { return true; } else { return false; }`,
+      `  const data = readFileSync('a', 'utf8');`,
+      `  return data;`,
+      `}`,
+    ].join('\n');
+    const doc = openDoc('file:///src/loops.ts', src, 'src/loops.ts', 'src/loops');
+    index.set(doc.info);
+    const service = new Service(index);
+
+    const modHover = service.hover(doc, src.indexOf("'./lib'") + 2);
+    expect(modHover?.signature).toBe('module "./lib"');
+    expect(modHover?.summary).toContain('`FOO`');
+    expect(modHover?.summary).toContain('`bar`');
+
+    const nodeHover = service.hover(doc, src.indexOf("'node:fs'") + 2);
+    expect(nodeHover?.signature).toBe('module "node:fs"');
+    expect(nodeHover?.docsUrl).toBe('https://nodejs.org/api/fs.html');
+
+    expect(service.hover(doc, src.indexOf('{ k; }') + 2)?.signature).toBe('const k: string');
+    expect(service.hover(doc, src.indexOf('{ id; }') + 2)?.signature).toBe('const id: number');
+    expect(service.hover(doc, src.indexOf('{ mk; mv; }') + 2)?.signature).toBe('const mk: string');
+    expect(service.hover(doc, src.indexOf('mv; }') + 1)?.signature).toBe('const mv: boolean');
+    expect(service.hover(doc, src.indexOf('{ ch; }') + 2)?.signature).toBe('const ch: string');
+
+    const boolIfOff = src.indexOf('if (FOO > 0)');
+    const boolActs = codeActions(doc, { start: boolIfOff, end: boolIfOff + 2 }, [], service);
+    expect(boolActs.some((a) => a.title === 'Simplify boolean return' && a.edits[0]?.text === 'return FOO > 0;')).toBe(true);
+
+    const stmtStart = src.indexOf("const data = readFileSync('a', 'utf8');");
+    const stmtEnd = stmtStart + "const data = readFileSync('a', 'utf8');".length;
+    const wrapActs = codeActions(doc, { start: stmtStart, end: stmtEnd }, [], service);
+    expect(wrapActs.some((a) => a.title === 'Wrap in try / catch' && a.edits[0]?.text.includes('try {'))).toBe(true);
+  });
+
   it('parses all bundled ES/DOM/Node stubs cleanly with descriptions', () => {
     const stubsDir = join(__dirname, '..', '..', 'stubs');
     for (const file of ['es.d.ts', 'dom.d.ts', 'node.d.ts']) {
