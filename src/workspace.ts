@@ -81,6 +81,7 @@ export class Workspace implements vscode.Disposable {
   private readonly stimulusRefs = new Map<string, StimulusRef[]>();
   private readonly envKeys = new Map<string, EnvKeyDecl[]>();
   private readonly reads = new Map<string, number>();
+  private readSeq = 0;
   private readonly excludes = new Map<string, RegExp[]>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
@@ -152,17 +153,18 @@ export class Workspace implements vscode.Disposable {
       settle = setTimeout(() => void settled().catch((e) => this.log.debug(`Folders not updated: ${String(e)}`)), FOLDER_SETTLE_MS);
     };
 
+    const MAX_PENDING_WATCH_URIS = 2000;
     const anyWatcher = vscode.workspace.createFileSystemWatcher('**', false, true, false);
     this.disposables.push(
       anyWatcher,
       anyWatcher.onDidCreate((uri) => {
-        if (!JS_TS_RE.test(uri.path) && !this.excluded(uri)) {
+        if (!JS_TS_RE.test(uri.path) && !this.excluded(uri) && created.size < MAX_PENDING_WATCH_URIS) {
           created.add(uri.toString());
           later();
         }
       }),
       anyWatcher.onDidDelete((uri) => {
-        if (!JS_TS_RE.test(uri.path)) {
+        if (!JS_TS_RE.test(uri.path) && !this.excluded(uri) && deleted.size < MAX_PENDING_WATCH_URIS) {
           deleted.add(uri.toString());
           later();
         }
@@ -222,6 +224,13 @@ export class Workspace implements vscode.Disposable {
 
   dispose(): void {
     vscode.Disposable.from(...this.disposables).dispose();
+    this.open.clear();
+    this.stale.clear();
+    this.words.clear();
+    this.stimulusRefs.clear();
+    this.envKeys.clear();
+    this.reads.clear();
+    this.excludes.clear();
   }
 
   isStub(uri: string): boolean {
@@ -328,7 +337,7 @@ export class Workspace implements vscode.Disposable {
   }
 
   private forget(uri: string): void {
-    this.reads.set(uri, (this.reads.get(uri) ?? 0) + 1);
+    this.reads.delete(uri);
     this.words.delete(uri);
     this.stimulusRefs.delete(uri);
     this.envKeys.delete(uri);
@@ -350,7 +359,7 @@ export class Workspace implements vscode.Disposable {
 
   private async indexFile(uri: vscode.Uri, maxSize: number, moduleKeyOverride?: string, isStub = false): Promise<void> {
     const key = uri.toString();
-    const token = (this.reads.get(key) ?? 0) + 1;
+    const token = ++this.readSeq;
     this.reads.set(key, token);
     try {
       const bytes = uri.scheme === 'file' ? await readFile(uri.fsPath) : await vscode.workspace.fs.readFile(uri);
@@ -368,6 +377,8 @@ export class Workspace implements vscode.Disposable {
       }
     } catch {
       // Unreadable or vanished file
+    } finally {
+      if (this.reads.get(key) === token) this.reads.delete(key);
     }
   }
 

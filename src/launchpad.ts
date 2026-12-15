@@ -125,9 +125,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   indexStatus.name = vscode.l10n.t('OpenJS Index');
   indexStatus.command = { title: vscode.l10n.t('Reindex'), command: 'openjs.reindex' };
 
-  const refreshStatus = async (): Promise<void> => {
-    activeExe = nodeExecutable();
-    detectedVersion = await probeNodeVersion(activeExe);
+  const updateStatusUi = (): void => {
     const configuredTarget = vscode.workspace.getConfiguration('openjs.js').get<string>('target', '').trim();
     const target = configuredTarget || workspace.index.tsconfig.target || 'ES2025';
     const label = detectedVersion ? `Node ${detectedVersion}` : vscode.l10n.t('Node.js not found');
@@ -153,6 +151,12 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     indexStatus.text = workspace.indexing ? vscode.l10n.t('Indexing') : indexed;
     void vscode.commands.executeCommand('setContext', 'openjs.nodeFound', Boolean(detectedVersion));
     changed.fire();
+  };
+
+  const refreshStatus = async (): Promise<void> => {
+    activeExe = nodeExecutable();
+    detectedVersion = await probeNodeVersion(activeExe);
+    updateStatusUi();
   };
 
   void refreshStatus();
@@ -245,10 +249,12 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     statusBar,
     targetStatus,
     indexStatus,
-    workspace.onDidChange(() => void refreshStatus()),
+    workspace.onDidChange(() => updateStatusUi()),
     vscode.window.onDidChangeActiveTextEditor(() => changed.fire()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => void refreshStatus()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('openjs.node')) void refreshStatus();
+      else if (e.affectsConfiguration('openjs.js.target')) updateStatusUi();
     }),
     vscode.window.registerTreeDataProvider('openjs.launchpad', tree),
 

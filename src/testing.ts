@@ -5,7 +5,7 @@
  */
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -126,9 +126,15 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
             ['--cpu-prof', `--cpu-prof-dir=${dir}`, '--test', targetFile],
             { cwd, timeout: 60_000 },
             async () => {
-              const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));
-              if (files[0]) {
-                await vscode.commands.executeCommand('openjs.openProfile', vscode.Uri.file(join(dir, files[0])));
+              try {
+                const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));
+                if (files[0]) {
+                  await vscode.commands.executeCommand('openjs.openProfile', vscode.Uri.file(join(dir, files[0])));
+                } else {
+                  await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+                }
+              } catch {
+                await rm(dir, { recursive: true, force: true }).catch(() => undefined);
               }
               resolve();
             },
@@ -154,12 +160,17 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
         }
       }
       if (filePath) args.push(filePath);
+      const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
       const res = await new Promise<{ ok: boolean; stdout: string }>((resolve) => {
         const proc = spawn(runner.cmd, args, { cwd, shell: process.platform === 'win32' && runner.cmd.endsWith('.cmd') });
         const chunks: Buffer[] = [];
+        let bufferedBytes = 0;
         const cancel = token.onCancellationRequested(() => proc.kill());
         proc.stdout?.on('data', (d: Buffer) => {
-          chunks.push(d);
+          if (bufferedBytes < MAX_STDOUT_BYTES) {
+            chunks.push(d);
+            bufferedBytes += d.byteLength;
+          }
           run.appendOutput(d.toString('utf8').replace(/\r?\n/g, '\r\n'));
         });
         proc.stderr?.on('data', (d: Buffer) => run.appendOutput(d.toString('utf8').replace(/\r?\n/g, '\r\n')));
@@ -214,6 +225,29 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
     return total;
   };
 
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshing = false;
+  let refreshQueued = false;
+
+  const scheduleRefresh = (): void => {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => {
+      if (refreshing) {
+        refreshQueued = true;
+        return;
+      }
+      refreshing = true;
+      try {
+        do {
+          refreshQueued = false;
+          await refreshAll();
+        } while (refreshQueued);
+      } finally {
+        refreshing = false;
+      }
+    }, 300);
+  };
+
   void workspace.ready.then(refreshAll);
 
   return {
@@ -221,7 +255,8 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
     disposables: [
       controller,
       ...profiles,
-      workspace.onDidChange(() => void refreshAll()),
+      { dispose: () => clearTimeout(refreshTimer) },
+      workspace.onDidChange(() => scheduleRefresh()),
     ],
   };
 }

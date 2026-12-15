@@ -3,7 +3,7 @@
  * hot-line editor decorations.
  */
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
@@ -129,6 +129,9 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
       decoType,
       vscode.window.createTreeView('openjs.profile', { treeDataProvider: tree, showCollapseAll: true }),
       vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach(paint)),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        shown.delete(doc.uri.toString());
+      }),
 
       vscode.commands.registerCommand('openjs.profileFile', async (uri?: vscode.Uri) => {
         if (!vscode.workspace.isTrusted) return;
@@ -147,8 +150,13 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
               ['--cpu-prof', `--cpu-prof-dir=${dir}`, target.fsPath],
               { cwd: folder?.uri.fsPath, timeout: 60_000 },
               async () => {
-                const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));
-                if (files[0]) await loadFile(vscode.Uri.file(join(dir, files[0])));
+                try {
+                  const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));
+                  if (files[0]) await loadFile(vscode.Uri.file(join(dir, files[0])));
+                  else await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+                } catch {
+                  await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+                }
                 resolve();
               },
             );
