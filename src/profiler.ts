@@ -148,7 +148,7 @@ export function registerProfiler(): { disposables: vscode.Disposable[]; shown: R
             execFile(
               nodeExecutable(target),
               ['--cpu-prof', `--cpu-prof-dir=${dir}`, target.fsPath],
-              { cwd: folder?.uri.fsPath, timeout: 60_000 },
+              { cwd: folder?.uri.fsPath, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
               async () => {
                 try {
                   const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));

@@ -200,8 +200,14 @@ export class Workspace implements vscode.Disposable {
       }),
       vscode.workspace.onDidCloseTextDocument((document) => {
         this.stale.delete(document);
-        if (this.open.delete(document.uri.toString())) {
-          fromDisk(document.uri);
+        const key = document.uri.toString();
+        if (this.open.delete(key)) {
+          if (document.uri.scheme === 'untitled' || this.excluded(document.uri)) {
+            this.forget(key);
+            this.changed.fire();
+          } else {
+            fromDisk(document.uri);
+          }
         }
       }),
       vscode.workspace.onDidDeleteFiles((event) => {
@@ -284,7 +290,14 @@ export class Workspace implements vscode.Disposable {
 
     const rel = this.relPathFor(document.uri);
     const modKey = normalizeModulePath(rel);
-    const doc = openDoc(key, document.getText(), rel, modKey);
+    const src = document.getText();
+    const limit = Math.max(this.maxFileSize(document.uri) * 4, 4_000_000);
+    if (src.length > limit) {
+      const empty = openDoc(key, '', rel, modKey);
+      this.open.set(key, { version: document.version, doc: empty });
+      return empty;
+    }
+    const doc = openDoc(key, src, rel, modKey);
     this.open.set(key, { version: document.version, doc });
     if (this.isIndexable(document.uri)) {
       const prev = this.index.files.get(key);
@@ -304,6 +317,8 @@ export class Workspace implements vscode.Disposable {
     try {
       const parsed = vscode.Uri.parse(uri);
       const bytes = parsed.scheme === 'file' ? await readFile(parsed.fsPath) : await vscode.workspace.fs.readFile(parsed);
+      const limit = Math.max(this.maxFileSize(parsed) * 4, 4_000_000);
+      if (bytes.byteLength > limit) return undefined;
       return { src: decoder.decode(bytes) };
     } catch {
       return undefined;
@@ -375,8 +390,11 @@ export class Workspace implements vscode.Disposable {
       } else {
         this.words.set(key, wordFilter(src));
       }
-    } catch {
+    } catch (err) {
       // Unreadable or vanished file
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.forget(key);
+      }
     } finally {
       if (this.reads.get(key) === token) this.reads.delete(key);
     }
