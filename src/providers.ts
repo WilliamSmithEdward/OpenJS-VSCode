@@ -323,6 +323,13 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     wsCheckTimer = setTimeout(async () => {
       const exclude = compiledDiagExcludes(cfg.get<string[]>('exclude', []));
       const uris = [...index.files.keys()].filter((u) => !workspace.isStub(u));
+      const activeUris = new Set(uris);
+      for (const staleKey of [...cachedProblems.keys()]) {
+        if (!activeUris.has(staleKey)) {
+          cachedProblems.delete(staleKey);
+          diagnostics.delete(vscode.Uri.parse(staleKey));
+        }
+      }
       let sliceStart = Date.now();
       for (const uriStr of uris) {
         if (gen !== wsCheckGen) return;
@@ -435,10 +442,47 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   const disposables: vscode.Disposable[] = [
     diagnostics,
     lensesChanged,
-    { dispose: () => { timers.forEach((t) => clearTimeout(t)); clearTimeout(wsCheckTimer); } },
+    {
+      dispose: () => {
+        wsCheckGen++;
+        timers.forEach((t) => clearTimeout(t));
+        timers.clear();
+        clearTimeout(wsCheckTimer);
+        cachedProblems.clear();
+        diagExcludes.clear();
+      },
+    },
     workspace.onDidChange(() => {
       scheduleWorkspaceCheck();
       lensesChanged.fire();
+    }),
+    vscode.workspace.onDidDeleteFiles((e) => {
+      for (const uri of e.files) {
+        const prefix = uri.toString();
+        const matches = (k: string): boolean => k === prefix || k.startsWith(`${prefix}/`);
+        for (const key of [...cachedProblems.keys()]) {
+          if (matches(key)) {
+            clearTimeout(timers.get(key));
+            timers.delete(key);
+            cachedProblems.delete(key);
+            diagnostics.delete(vscode.Uri.parse(key));
+          }
+        }
+      }
+    }),
+    vscode.workspace.onDidRenameFiles((e) => {
+      for (const { oldUri } of e.files) {
+        const prefix = oldUri.toString();
+        const matches = (k: string): boolean => k === prefix || k.startsWith(`${prefix}/`);
+        for (const key of [...cachedProblems.keys()]) {
+          if (matches(key)) {
+            clearTimeout(timers.get(key));
+            timers.delete(key);
+            cachedProblems.delete(key);
+            diagnostics.delete(vscode.Uri.parse(key));
+          }
+        }
+      }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('openjs.codeLens')) lensesChanged.fire();
