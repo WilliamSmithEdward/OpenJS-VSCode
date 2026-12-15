@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
