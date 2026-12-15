@@ -151,6 +151,7 @@ function encodeSemanticTokens(doc: Doc, tokens: readonly SemanticTokenInfo[]): v
 
 export function registerTodos(workspace: Workspace): { disposables: vscode.Disposable[]; shown: ReadonlyMap<string, vscode.Range[]> } {
   const shown = new Map<string, vscode.Range[]>();
+  const todoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const style = vscode.window.createTextEditorDecorationType({
     color: new vscode.ThemeColor('openjs.todoForeground'),
     fontWeight: 'bold',
@@ -159,7 +160,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const refresh = (editor: vscode.TextEditor): void => {
-    if (!isJsTsDocument(editor.document)) return;
+    if (!isJsTsDocument(editor.document) || editor.document.isClosed) return;
     const keywords = vscode.workspace.getConfiguration('openjs.todo', editor.document.uri)
       .get<string[]>('keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
     const doc = workspace.doc(editor.document);
@@ -173,14 +174,30 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
     shown,
     disposables: [
       style,
+      {
+        dispose: () => {
+          todoTimers.forEach((t) => clearTimeout(t));
+          todoTimers.clear();
+          shown.clear();
+        },
+      },
       vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach(refresh)),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        for (const editor of vscode.window.visibleTextEditors) {
-          if (editor.document === event.document) refresh(editor);
-        }
+        if (!isJsTsDocument(event.document)) return;
+        const key = event.document.uri.toString();
+        clearTimeout(todoTimers.get(key));
+        todoTimers.set(key, setTimeout(() => {
+          todoTimers.delete(key);
+          for (const editor of vscode.window.visibleTextEditors) {
+            if (editor.document === event.document) refresh(editor);
+          }
+        }, 150));
       }),
       vscode.workspace.onDidCloseTextDocument((doc) => {
-        shown.delete(doc.uri.toString());
+        const key = doc.uri.toString();
+        clearTimeout(todoTimers.get(key));
+        todoTimers.delete(key);
+        shown.delete(key);
       }),
     ],
   };
@@ -949,7 +966,9 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         if (!showRefs && !showImpl && !showOver) return [];
         const doc = workspace.doc(document);
         const lenses: vscode.CodeLens[] = [];
+        const MAX_LENSES = 500;
         for (const sym of doc.info.symbols) {
+          if (lenses.length >= MAX_LENSES) break;
           const r = rangeOf(doc, { start: sym.nameStart, end: sym.nameEnd });
           if (showRefs) lenses.push(new CountLens(r, document, 'references', sym));
           if (showImpl && (sym.kind === 'class' || sym.kind === 'interface')) {
@@ -957,6 +976,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
           }
           if (sym.kind === 'class' || sym.kind === 'interface') {
             for (const m of sym.members ?? []) {
+              if (lenses.length >= MAX_LENSES) break;
               if (m.nameEnd <= m.nameStart) continue;
               const mr = rangeOf(doc, { start: m.nameStart, end: m.nameEnd });
               if (showRefs && (m.kind === 'method' || m.kind === 'property')) {

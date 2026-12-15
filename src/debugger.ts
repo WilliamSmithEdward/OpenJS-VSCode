@@ -266,7 +266,7 @@ class V8DebugSession implements vscode.DebugAdapter {
         const host = this.config.host || '127.0.0.1';
         const port = this.config.port || 9229;
         try {
-          const res = await fetch(`http://${host}:${port}/json/list`);
+          const res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(5000) });
           const list = (await res.json()) as { webSocketDebuggerUrl?: string }[];
           const wsUrl = list[0]?.webSocketDebuggerUrl;
           if (!wsUrl) throw new Error('No inspector target found');

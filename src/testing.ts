@@ -124,7 +124,7 @@ export function registerTesting(workspace: Workspace): { disposables: vscode.Dis
           execFile(
             nodeExecutable(),
             ['--cpu-prof', `--cpu-prof-dir=${dir}`, '--test', targetFile],
-            { cwd, timeout: 60_000 },
+            { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
             async () => {
               try {
                 const files = (await readdir(dir)).filter((f) => f.endsWith('.cpuprofile'));
