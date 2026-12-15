@@ -68,12 +68,15 @@ class V8DebugSession implements vscode.DebugAdapter {
   private readonly bpMeta = new Map<string, { spec: BreakpointSpec; hits: number }>();
   private readonly scopeRefs = new Map<number, { objectId: string; frameId: number }>();
   private nextRef = 1;
+  private disposed = false;
 
   private sendEvent(event: string, body?: Record<string, unknown>): void {
+    if (this.disposed) return;
     this.emitter.fire({ seq: this.seq++, type: 'event', event, body });
   }
 
   private sendResponse(req: DapRequest, body?: Record<string, unknown>, success = true, message?: string): void {
+    if (this.disposed) return;
     this.emitter.fire({ seq: this.seq++, type: 'response', request_seq: req.seq, command: req.command, success, message, body });
   }
 
@@ -240,11 +243,18 @@ class V8DebugSession implements vscode.DebugAdapter {
             const wsUrl = parseInspectorUrl(text);
             if (wsUrl) {
               connected = true;
-              void this.connectInspector(wsUrl);
+              void this.connectInspector(wsUrl).catch((err) => {
+                this.sendEvent('output', { category: 'stderr', output: `Inspector connection failed: ${String(err)}\n` });
+                this.sendEvent('terminated');
+              });
               return;
             }
           }
           this.sendEvent('output', { category: 'stderr', output: text });
+        });
+        child.on('error', (err) => {
+          this.sendEvent('output', { category: 'stderr', output: `Failed to launch ${runtime}: ${String(err)}\n` });
+          this.sendEvent('terminated');
         });
         child.on('exit', () => this.sendEvent('terminated'));
         this.sendResponse(req);
@@ -433,10 +443,19 @@ class V8DebugSession implements vscode.DebugAdapter {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     for (const resolve of this.pendingCdp.values()) resolve({});
     this.pendingCdp.clear();
+    this.pendingBps.clear();
+    this.fileBpIds.clear();
+    this.bpMeta.clear();
+    this.scopeRefs.clear();
+    this.frames = [];
     this.ws?.close();
+    this.ws = undefined;
     this.child?.kill();
+    this.child = undefined;
     this.emitter.dispose();
   }
 }

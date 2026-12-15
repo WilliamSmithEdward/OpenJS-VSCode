@@ -179,6 +179,9 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
           if (editor.document === event.document) refresh(editor);
         }
       }),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        shown.delete(doc.uri.toString());
+      }),
     ],
   };
 }
@@ -1113,22 +1116,34 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       const editorCfg = vscode.workspace.getConfiguration('editor', root);
       const tabSize = editorCfg.get<number>('tabSize', 2);
       const insertSpaces = editorCfg.get<boolean>('insertSpaces', true);
+      const engine = vscode.workspace.getConfiguration('openjs.format', root).get<string>('engine', 'openjs');
+      const useExternal = engine === 'prettier' || engine === 'biome';
       const files = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'), '**/node_modules/**');
       const wsEdit = new vscode.WorkspaceEdit();
       let changed = 0;
       for (const file of files) {
-        const doc = await vscode.workspace.openTextDocument(file);
-        const external = await tools.format(doc);
-        if (external !== undefined) {
-          if (external.length > 0) {
-            for (const edit of external) wsEdit.replace(file, edit.range, edit.newText);
+        if (useExternal) {
+          const doc = await vscode.workspace.openTextDocument(file);
+          const external = await tools.format(doc);
+          if (external !== undefined) {
+            if (external.length > 0) {
+              for (const edit of external) wsEdit.replace(file, edit.range, edit.newText);
+              changed++;
+            }
+            continue;
+          }
+          const formatted = builtinFormat(doc.getText(), { tabSize, insertSpaces });
+          if (formatted) {
+            wsEdit.replace(file, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), formatted);
             changed++;
           }
           continue;
         }
-        const formatted = builtinFormat(doc.getText(), { tabSize, insertSpaces });
+        const text = await workspace.textAt(file.toString());
+        if (!text || text.src.length > 1_000_000) continue;
+        const formatted = builtinFormat(text.src, { tabSize, insertSpaces });
         if (formatted) {
-          wsEdit.replace(file, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), formatted);
+          wsEdit.replace(file, rangeOf(text, { start: 0, end: text.src.length }), formatted);
           changed++;
         }
       }

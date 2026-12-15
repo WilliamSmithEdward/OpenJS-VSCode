@@ -84,7 +84,7 @@ export function registerTools(log: vscode.LogOutputChannel): Tools {
       execFile(
         cmd,
         [...baseArgs, ...spec.args(file)],
-        { cwd: folder.uri.fsPath, timeout: 30_000, shell: process.platform === 'win32' && cmd.endsWith('.cmd') },
+        { cwd: folder.uri.fsPath, timeout: 30_000, maxBuffer: 16 * 1024 * 1024, shell: process.platform === 'win32' && cmd.endsWith('.cmd') },
         (_err, stdout) => {
           const parsed = spec.parse(stdout);
           log.debug(`${spec.id} reported ${parsed.length} diagnostic(s)`);
@@ -110,12 +110,35 @@ export function registerTools(log: vscode.LogOutputChannel): Tools {
       : [...baseArgs, 'format', '--stdin-file-path', document.uri.fsPath];
 
     const src = document.getText();
+    const MAX_FORMAT_BYTES = 10 * 1024 * 1024;
     const out = await new Promise<string | undefined>((resolve) => {
       const child = spawn(cmd, args, { cwd: folder.uri.fsPath, shell: process.platform === 'win32' && cmd.endsWith('.cmd') });
       const chunks: Buffer[] = [];
-      child.stdout?.on('data', (c: Buffer) => chunks.push(c));
-      child.on('error', () => resolve(undefined));
-      child.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks).toString('utf8') : undefined));
+      let totalBytes = 0;
+      let settled = false;
+      const done = (result: string | undefined): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        child.kill();
+        done(undefined);
+      }, 15_000);
+      child.stderr?.resume();
+      child.stdout?.on('data', (c: Buffer) => {
+        totalBytes += c.byteLength;
+        if (totalBytes > MAX_FORMAT_BYTES) {
+          child.kill();
+          done(undefined);
+          return;
+        }
+        chunks.push(c);
+      });
+      child.on('error', () => done(undefined));
+      child.on('close', (code) => done(code === 0 ? Buffer.concat(chunks).toString('utf8') : undefined));
+      child.stdin?.on('error', () => done(undefined));
       child.stdin?.end(src);
     });
 
@@ -152,6 +175,9 @@ export function registerTools(log: vscode.LogOutputChannel): Tools {
     format: formatExternal,
     disposables: [
       collection,
+      vscode.workspace.onDidDeleteFiles((e) => {
+        for (const uri of e.files) collection.delete(uri);
+      }),
       vscode.workspace.onDidSaveTextDocument(async (doc) => {
         if (!vscode.workspace.isTrusted || !isJsTsDocument(doc)) return;
         const folder = vscode.workspace.getWorkspaceFolder(doc.uri);

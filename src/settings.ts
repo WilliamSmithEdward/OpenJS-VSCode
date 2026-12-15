@@ -456,7 +456,7 @@ export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOp
     });
     panel.webview.html = buildHtml(randomBytes(16).toString('hex'));
 
-    panel.webview.onDidReceiveMessage(async (msg: { type?: string; key?: string; value?: unknown; scope?: 'workspace' | 'global'; text?: string }) => {
+    const msgSub = panel.webview.onDidReceiveMessage(async (msg: { type?: string; key?: string; value?: unknown; scope?: 'workspace' | 'global'; text?: string }) => {
       const target = (msg.scope ?? currentScope) === 'workspace' && vscode.workspace.workspaceFolders?.length
         ? vscode.ConfigurationTarget.Workspace
         : vscode.ConfigurationTarget.Global;
@@ -485,6 +485,7 @@ export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOp
       if (e.affectsConfiguration('openjs')) pushState();
     });
     panel.onDidDispose(() => {
+      msgSub.dispose();
       cfgSub.dispose();
       panel = undefined;
     });
@@ -494,6 +495,7 @@ export function registerSettingsPage(): { disposables: vscode.Disposable[]; isOp
     isOpen: () => Boolean(panel),
     disposables: [
       vscode.commands.registerCommand('openjs.openSettings', open),
+      { dispose: () => panel?.dispose() },
     ],
   };
 }
