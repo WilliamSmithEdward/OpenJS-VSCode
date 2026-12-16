@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+
+- **CodeLens Reliability**: Replaced disposable VS Code CodeLens delegate command proxies with permanent primitive-argument commands (`openjs.showReferences`, `openjs.showImplementations`, `openjs.goToOverride`), eliminating `"Actual command not found, wanted to execute editor.action.showReferences"` popups when clicking references; made `0 references` and `0 implementations` lenses non-clickable; added `CancellationToken` checks in `resolveCodeLens`; debounced CodeLens refreshes (750 ms) and stopped `Workspace` from firing index-change events on unrelated non-JS/TS file churn, preventing unclickable CodeLens hover flicker.
+
 ## 1.3.1
 
 - **Stability & Extension Host Crash Guards**: Added `child.on('error')` handling, `connectInspector()` rejection handling, `AbortSignal.timeout(5000)` on attach, and `disposed` guards in the V8 debugger; drained `stderr`, added a 15 s timeout, and capped stdout at 10 MB in the external Prettier/Biome formatter to prevent deadlocks; capped test runner stdout buffering at 8 MB and raised `execFile` `maxBuffer` to 16 MB for workspace analyzers and `--cpu-prof` runs; and bounded `workspace.doc()` / `workspace.textAt()` for huge minified files and capped CodeLenses at 500 per file.
