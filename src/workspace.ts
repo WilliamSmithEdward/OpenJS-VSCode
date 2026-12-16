@@ -93,7 +93,9 @@ export class Workspace implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(JS_TS_GLOB);
     const fromDisk = (uri: vscode.Uri): void => {
       if (!this.open.has(uri.toString()) && this.isIndexable(uri) && !this.excluded(uri)) {
-        void this.indexFile(uri, this.maxFileSize(uri)).then(() => this.changed.fire());
+        void this.indexFile(uri, this.maxFileSize(uri)).then((updated) => {
+          if (updated) this.changed.fire();
+        });
       }
     };
 
@@ -127,10 +129,14 @@ export class Workspace implements vscode.Disposable {
     };
 
     const settled = async (): Promise<void> => {
+      let dirty = false;
       const gone = new Set(deleted);
       deleted.clear();
       for (const key of [...this.index.files.keys()]) {
-        if (within(gone, key) && !this.open.has(key)) this.forget(key);
+        if (within(gone, key) && !this.open.has(key)) {
+          this.forget(key);
+          dirty = true;
+        }
       }
       const uris = new Set(created);
       created.clear();
@@ -141,11 +147,12 @@ export class Workspace implements vscode.Disposable {
           const files = (await vscode.workspace.findFiles(new vscode.RelativePattern(uri, JS_TS_GLOB), this.excludeGlob()))
             .filter((file) => !this.open.has(file.toString()));
           for (let i = 0; i < files.length; i += BATCH) {
-            await Promise.all(files.slice(i, i + BATCH).map((f) => this.indexFile(f, maxSize)));
+            const results = await Promise.all(files.slice(i, i + BATCH).map((f) => this.indexFile(f, maxSize)));
+            if (results.some(Boolean)) dirty = true;
           }
         }
       }
-      this.changed.fire();
+      if (dirty) this.changed.fire();
     };
 
     const later = (): void => {
@@ -372,29 +379,33 @@ export class Workspace implements vscode.Disposable {
     }
   }
 
-  private async indexFile(uri: vscode.Uri, maxSize: number, moduleKeyOverride?: string, isStub = false): Promise<void> {
+  private async indexFile(uri: vscode.Uri, maxSize: number, moduleKeyOverride?: string, isStub = false): Promise<boolean> {
     const key = uri.toString();
     const token = ++this.readSeq;
     this.reads.set(key, token);
     try {
       const bytes = uri.scheme === 'file' ? await readFile(uri.fsPath) : await vscode.workspace.fs.readFile(uri);
-      if (this.reads.get(key) !== token || bytes.byteLength > maxSize) return;
+      if (this.reads.get(key) !== token || bytes.byteLength > maxSize) return false;
       const src = decoder.decode(bytes);
       const rel = this.relPathFor(uri);
       const modKey = moduleKeyOverride ?? normalizeModulePath(rel);
       const doc = openDoc(key, src, rel, modKey);
-      if (this.reads.get(key) !== token) return;
+      if (this.reads.get(key) !== token) return false;
       this.index.set(doc.info);
       if (isStub) {
         this.stubs.add(key);
       } else {
         this.words.set(key, wordFilter(src));
       }
+      return true;
     } catch (err) {
       // Unreadable or vanished file
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        const existed = this.index.files.has(key);
         this.forget(key);
+        return existed;
       }
+      return false;
     } finally {
       if (this.reads.get(key) === token) this.reads.delete(key);
     }
