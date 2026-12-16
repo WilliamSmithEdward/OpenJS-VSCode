@@ -212,7 +212,17 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   const diagExcludes = new Map<string, RegExp[]>();
   const callables = new WeakMap<vscode.CallHierarchyItem, Sym>();
   let wsCheckTimer: ReturnType<typeof setTimeout> | undefined;
+  let lensTimer: ReturnType<typeof setTimeout> | undefined;
   let wsCheckGen = 0;
+
+  const scheduleLensRefresh = (): void => {
+    if (workspace.indexing) return;
+    clearTimeout(lensTimer);
+    lensTimer = setTimeout(() => {
+      lensTimer = undefined;
+      lensesChanged.fire();
+    }, 750);
+  };
 
   const compiledDiagExcludes = (globs: readonly string[]): RegExp[] => {
     const key = globs.join('\n');
@@ -465,13 +475,14 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         timers.forEach((t) => clearTimeout(t));
         timers.clear();
         clearTimeout(wsCheckTimer);
+        clearTimeout(lensTimer);
         cachedProblems.clear();
         diagExcludes.clear();
       },
     },
     workspace.onDidChange(() => {
       scheduleWorkspaceCheck();
-      lensesChanged.fire();
+      scheduleLensRefresh();
     }),
     vscode.workspace.onDidDeleteFiles((e) => {
       for (const uri of e.files) {
@@ -993,38 +1004,92 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         }
         return lenses;
       },
-      async resolveCodeLens(lens) {
-        if (!(lens instanceof CountLens)) return lens;
+      async resolveCodeLens(lens, token) {
+        if (!(lens instanceof CountLens) || token.isCancellationRequested || lens.document.isClosed) return lens;
+        const uriStr = lens.document.uri.toString();
+        const { line, character } = lens.range.start;
         if (lens.kind === 'references') {
           const locs = await referencesForSym(lens.sym, false);
+          if (token.isCancellationRequested || lens.document.isClosed) return lens;
           const count = locs.length;
-          lens.command = {
-            title: count === 1 ? vscode.l10n.t('1 reference') : vscode.l10n.t('{0} references', count),
-            command: 'editor.action.showReferences',
-            arguments: [lens.document.uri, lens.range.start, locs],
-          };
+          lens.command = count > 0
+            ? {
+                title: count === 1 ? vscode.l10n.t('1 reference') : vscode.l10n.t('{0} references', count),
+                command: 'openjs.showReferences',
+                arguments: [uriStr, line, character, lens.sym.fqn],
+              }
+            : {
+                title: vscode.l10n.t('{0} references', 0),
+                command: '',
+              };
         } else if (lens.kind === 'implementations') {
           const subs = index.subtypesOf(lens.sym);
           const locs = (await Promise.all(subs.map(locationOf))).filter((l): l is vscode.Location => Boolean(l));
-          lens.command = {
-            title: locs.length === 1 ? vscode.l10n.t('1 implementation') : vscode.l10n.t('{0} implementations', locs.length),
-            command: 'editor.action.showReferences',
-            arguments: [lens.document.uri, lens.range.start, locs],
-          };
+          if (token.isCancellationRequested || lens.document.isClosed) return lens;
+          lens.command = locs.length > 0
+            ? {
+                title: locs.length === 1 ? vscode.l10n.t('1 implementation') : vscode.l10n.t('{0} implementations', locs.length),
+                command: 'openjs.showImplementations',
+                arguments: [uriStr, line, character, lens.sym.fqn],
+              }
+            : {
+                title: vscode.l10n.t('{0} implementations', 0),
+                command: '',
+              };
         } else if (lens.kind === 'overrides') {
           const base = service.overrideTarget(lens.sym);
           if (base) {
             const loc = await locationOf(base);
+            if (token.isCancellationRequested || lens.document.isClosed) return lens;
             const isInterface = base.container ? index.findType(base.container)?.kind === 'interface' : false;
-            lens.command = {
-              title: isInterface ? vscode.l10n.t('implements {0}', base.fqn) : vscode.l10n.t('overrides {0}', base.fqn),
-              command: loc ? 'editor.action.goToLocations' : '',
-              arguments: loc ? [lens.document.uri, lens.range.start, [loc], 'goto'] : undefined,
-            };
+            lens.command = loc
+              ? {
+                  title: isInterface ? vscode.l10n.t('implements {0}', base.fqn) : vscode.l10n.t('overrides {0}', base.fqn),
+                  command: 'openjs.goToOverride',
+                  arguments: [uriStr, line, character, base.uri, base.nameStart, base.nameEnd],
+                }
+              : {
+                  title: isInterface ? vscode.l10n.t('implements {0}', base.fqn) : vscode.l10n.t('overrides {0}', base.fqn),
+                  command: '',
+                };
+          } else {
+            lens.command = { title: '', command: '' };
           }
         }
         return lens;
       },
+    }),
+
+    // Permanent primitive-argument CodeLens commands (avoids VS Code's disposable
+    // `_vscode_delegate_cmd_*` proxy invalidation when CodeLenses refresh).
+    vscode.commands.registerCommand('openjs.showReferences', async (uriStr: string, line: number, character: number, symFqn?: string) => {
+      const uri = vscode.Uri.parse(uriStr);
+      const pos = new vscode.Position(line, character);
+      const sym = symFqn ? index.findFqn(symFqn).find((s) => s.uri === uriStr) : undefined;
+      let locs: vscode.Location[];
+      if (sym) {
+        locs = await referencesForSym(sym, false);
+      } else {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        locs = await allReferences(doc, pos, false);
+      }
+      await vscode.commands.executeCommand('editor.action.showReferences', uri, pos, locs);
+    }),
+
+    vscode.commands.registerCommand('openjs.showImplementations', async (uriStr: string, line: number, character: number, symFqn?: string) => {
+      const uri = vscode.Uri.parse(uriStr);
+      const pos = new vscode.Position(line, character);
+      const sym = symFqn ? index.findFqn(symFqn).find((s) => s.uri === uriStr) : undefined;
+      const subs = sym ? index.subtypesOf(sym) : [];
+      const locs = (await Promise.all(subs.map(locationOf))).filter((l): l is vscode.Location => Boolean(l));
+      await vscode.commands.executeCommand('editor.action.showReferences', uri, pos, locs);
+    }),
+
+    vscode.commands.registerCommand('openjs.goToOverride', async (uriStr: string, line: number, character: number, targetUriStr: string, start: number, end: number) => {
+      const text = await workspace.textAt(targetUriStr);
+      if (!text) return;
+      const loc = new vscode.Location(vscode.Uri.parse(targetUriStr), rangeOf(text, { start, end }));
+      await vscode.commands.executeCommand('editor.action.goToLocations', vscode.Uri.parse(uriStr), new vscode.Position(line, character), [loc], 'goto');
     }),
 
     // Folding Ranges
