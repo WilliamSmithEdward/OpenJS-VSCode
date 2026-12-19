@@ -114,22 +114,35 @@
             "id": "runtime",
             "title": "%walkthroughs.start.steps.runtime.title%",
             "description": "%walkthroughs.start.steps.runtime.description%",
-            "media": { "markdown": "assets/walkthrough/runtime.md" },
-            "completionEvents": ["onContext:openjs.nodeFound", "onSettingChanged:openjs.node.executable"]
+            "media": {
+              "markdown": "assets/walkthrough/runtime.md"
+            },
+            "completionEvents": [
+              "onContext:openjs.nodeFound",
+              "onSettingChanged:openjs.node.executable"
+            ]
           },
           {
             "id": "debug",
             "title": "%walkthroughs.start.steps.debug.title%",
             "description": "%walkthroughs.start.steps.debug.description%",
-            "media": { "markdown": "assets/walkthrough/debug.md" },
-            "completionEvents": ["onCommand:openjs.debugFile"]
+            "media": {
+              "markdown": "assets/walkthrough/debug.md"
+            },
+            "completionEvents": [
+              "onCommand:openjs.debugFile"
+            ]
           },
           {
             "id": "test",
             "title": "%walkthroughs.start.steps.test.title%",
             "description": "%walkthroughs.start.steps.test.description%",
-            "media": { "markdown": "assets/walkthrough/test.md" },
-            "completionEvents": ["onView:workbench.view.testing"]
+            "media": {
+              "markdown": "assets/walkthrough/test.md"
+            },
+            "completionEvents": [
+              "onView:workbench.view.testing"
+            ]
           }
         ]
       }
@@ -137,40 +150,107 @@
     "taskDefinitions": [
       {
         "type": "openjs",
-        "required": ["task"],
+        "required": [
+          "task"
+        ],
         "properties": {
-          "task": { "type": "string", "description": "%taskDefinitions.openjs.task.description%" }
+          "task": {
+            "type": "string",
+            "description": "%taskDefinitions.openjs.task.description%"
+          }
         }
       }
     ],
     "breakpoints": [
-      { "language": "javascript" },
-      { "language": "javascriptreact" },
-      { "language": "typescript" },
-      { "language": "typescriptreact" }
+      {
+        "language": "javascript"
+      },
+      {
+        "language": "javascriptreact"
+      },
+      {
+        "language": "typescript"
+      },
+      {
+        "language": "typescriptreact"
+      }
     ],
     "debuggers": [
       {
         "type": "openjs",
         "label": "%debuggers.openjs.label%",
-        "languages": ["javascript", "javascriptreact", "typescript", "typescriptreact"],
+        "languages": [
+          "javascript",
+          "javascriptreact",
+          "typescript",
+          "typescriptreact"
+        ],
         "configurationAttributes": {
           "launch": {
             "properties": {
-              "program": { "type": "string", "description": "%debuggers.openjs.launch.program.description%" },
-              "args": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.args.description%" },
-              "cwd": { "type": "string", "description": "%debuggers.openjs.launch.cwd.description%" },
-              "runtimeExecutable": { "type": "string", "description": "%debuggers.openjs.launch.runtimeExecutable.description%" },
-              "runtimeArgs": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.runtimeArgs.description%" },
-              "env": { "type": "object", "additionalProperties": { "type": "string" }, "default": {}, "description": "%debuggers.openjs.launch.env.description%" },
-              "stopOnEntry": { "type": "boolean", "default": false, "description": "%debuggers.openjs.launch.stopOnEntry.description%" },
-              "skipFiles": { "type": "array", "items": { "type": "string" }, "default": [], "description": "%debuggers.openjs.launch.skipFiles.description%" }
+              "program": {
+                "type": "string",
+                "description": "%debuggers.openjs.launch.program.description%"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "%debuggers.openjs.launch.args.description%"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "%debuggers.openjs.launch.cwd.description%"
+              },
+              "runtimeExecutable": {
+                "type": "string",
+                "description": "%debuggers.openjs.launch.runtimeExecutable.description%"
+              },
+              "runtimeArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "%debuggers.openjs.launch.runtimeArgs.description%"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "%debuggers.openjs.launch.env.description%"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "%debuggers.openjs.launch.stopOnEntry.description%"
+              },
+              "skipFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "%debuggers.openjs.launch.skipFiles.description%"
+              }
             }
           },
           "attach": {
             "properties": {
-              "host": { "type": "string", "default": "127.0.0.1", "description": "%debuggers.openjs.attach.host.description%" },
-              "port": { "type": "number", "default": 9229, "description": "%debuggers.openjs.attach.port.description%" }
+              "host": {
+                "type": "string",
+                "default": "127.0.0.1",
+                "description": "%debuggers.openjs.attach.host.description%"
+              },
+              "port": {
+                "type": "number",
+                "default": 9229,
+                "description": "%debuggers.openjs.attach.port.description%"
+              }
             }
           }
         },
@@ -489,7 +569,9 @@
             "type": "array",
             "order": 0,
             "scope": "resource",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "default": [
               "**/node_modules/**",
               "**/.git/**",
@@ -533,7 +615,10 @@
             "type": "string",
             "order": 1,
             "scope": "resource",
-            "enum": ["open", "workspace"],
+            "enum": [
+              "open",
+              "workspace"
+            ],
             "default": "open",
             "description": "%configuration.Problems.diagnostics.scope.description%"
           },
@@ -548,8 +633,15 @@
             "type": "array",
             "order": 3,
             "scope": "resource",
-            "items": { "type": "string" },
-            "default": ["**/node_modules/**", "**/dist/**", "**/build/**", "**/out/**"],
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "**/node_modules/**",
+              "**/dist/**",
+              "**/build/**",
+              "**/out/**"
+            ],
             "description": "%configuration.Problems.diagnostics.exclude.description%"
           },
           "openjs.diagnostics.severity": {
@@ -563,7 +655,10 @@
             "type": "string",
             "order": 5,
             "scope": "resource",
-            "enum": ["onSave", "never"],
+            "enum": [
+              "onSave",
+              "never"
+            ],
             "default": "onSave",
             "description": "%configuration.Problems.eslint.run.description%"
           },
@@ -578,7 +673,10 @@
             "type": "string",
             "order": 7,
             "scope": "resource",
-            "enum": ["onSave", "never"],
+            "enum": [
+              "onSave",
+              "never"
+            ],
             "default": "onSave",
             "description": "%configuration.Problems.biome.run.description%"
           },
@@ -593,7 +691,10 @@
             "type": "string",
             "order": 9,
             "scope": "resource",
-            "enum": ["onSave", "never"],
+            "enum": [
+              "onSave",
+              "never"
+            ],
             "default": "onSave",
             "description": "%configuration.Problems.oxlint.run.description%"
           },
@@ -608,7 +709,10 @@
             "type": "string",
             "order": 11,
             "scope": "resource",
-            "enum": ["onSave", "never"],
+            "enum": [
+              "onSave",
+              "never"
+            ],
             "default": "never",
             "description": "%configuration.Problems.tsc.run.description%"
           },
@@ -628,7 +732,11 @@
             "type": "string",
             "order": 0,
             "scope": "resource",
-            "enum": ["openjs", "prettier", "biome"],
+            "enum": [
+              "openjs",
+              "prettier",
+              "biome"
+            ],
             "default": "openjs",
             "description": "%configuration.Formatting.format.engine.description%"
           },
@@ -636,7 +744,10 @@
             "type": "string",
             "order": 1,
             "scope": "resource",
-            "enum": ["keep", "always"],
+            "enum": [
+              "keep",
+              "always"
+            ],
             "default": "keep",
             "description": "%configuration.Formatting.format.semicolons.description%"
           },
@@ -658,7 +769,11 @@
             "type": "string",
             "order": 4,
             "scope": "resource",
-            "enum": ["prompt", "always", "never"],
+            "enum": [
+              "prompt",
+              "always",
+              "never"
+            ],
             "default": "prompt",
             "description": "%configuration.Formatting.files.updateImports.description%"
           }
@@ -692,7 +807,11 @@
             "type": "string",
             "order": 3,
             "scope": "resource",
-            "enum": ["none", "literals", "all"],
+            "enum": [
+              "none",
+              "literals",
+              "all"
+            ],
             "default": "literals",
             "description": "%configuration.CodeLensandInlayHints.inlayHints.parameterNames.description%"
           },
@@ -714,9 +833,18 @@
             "type": "array",
             "order": 6,
             "scope": "resource",
-            "items": { "type": "string", "pattern": "^\\w+$" },
+            "items": {
+              "type": "string",
+              "pattern": "^\\w+$"
+            },
             "uniqueItems": true,
-            "default": ["TODO", "FIXME", "HACK", "XXX", "BUG"],
+            "default": [
+              "TODO",
+              "FIXME",
+              "HACK",
+              "XXX",
+              "BUG"
+            ],
             "description": "%configuration.CodeLensandInlayHints.todo.keywords.description%"
           }
         }
@@ -767,6 +895,7 @@
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "mocha": "12.0.3",
+    "ovsx": "1.5.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }
