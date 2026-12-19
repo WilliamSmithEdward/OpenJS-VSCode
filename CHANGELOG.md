@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3
+
+- **Trusted Publishing**: Automated CI releases to both the Visual Studio Code Marketplace and Open VSX via OIDC Trusted Publishing (zero stored publishing tokens).
+
 ## 1.3.2
 
 - **CodeLens Reliability**: Replaced disposable VS Code CodeLens delegate command proxies with permanent primitive-argument commands (`openjs.showReferences`, `openjs.showImplementations`, `openjs.goToOverride`), eliminating `"Actual command not found, wanted to execute editor.action.showReferences"` popups when clicking references; made `0 references` and `0 implementations` lenses non-clickable; added `CancellationToken` checks in `resolveCodeLens`; debounced CodeLens refreshes (750 ms) and stopped `Workspace` from firing index-change events on unrelated non-JS/TS file churn, preventing unclickable CodeLens hover flicker.
