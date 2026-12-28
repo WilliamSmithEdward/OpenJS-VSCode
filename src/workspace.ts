@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import * as vscode from 'vscode';
 import type { Span } from './core/ast';
 import { parseEnvKeys, type EnvKeyDecl } from './core/frameworks';
-import { globToRegExp, matchesAny } from './core/glob';
+import { globToRegExp, isGitIgnored, matchesAny, parseGitIgnore, tsExcludeToRegExps, type GitIgnoreRule } from './core/glob';
 import { Index } from './core/index';
 import { openDoc, Service, type Doc } from './core/service';
 import { scanStimulusTemplate, stimulusIdentifier, type StimulusRef } from './core/stimulus';
@@ -83,6 +83,7 @@ export class Workspace implements vscode.Disposable {
   private readonly reads = new Map<string, number>();
   private readSeq = 0;
   private readonly excludes = new Map<string, RegExp[]>();
+  private readonly folderExcludes = new Map<string, { tsExcludes: RegExp[]; tsGlobs: string[]; gitIgnore: GitIgnoreRule[] }>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
   private readonly declChanged = new vscode.EventEmitter<string>();
@@ -100,8 +101,12 @@ export class Workspace implements vscode.Disposable {
     };
 
     const tsConfigWatcher = vscode.workspace.createFileSystemWatcher('**/{tsconfig,jsconfig}.json');
+    const gitIgnoreWatcher = vscode.workspace.createFileSystemWatcher('**/.gitignore');
     const reloadConfig = (): void => {
-      void this.loadTsConfig().then(() => this.changed.fire());
+      void this.loadProjectConfig().then(() => {
+        this.pruneExcluded();
+        this.changed.fire();
+      });
     };
 
     const templateWatcher = vscode.workspace.createFileSystemWatcher(TEMPLATE_GLOB);
@@ -145,7 +150,7 @@ export class Workspace implements vscode.Disposable {
         if (stat && stat.type & vscode.FileType.Directory) {
           const maxSize = this.maxFileSize(uri);
           const files = (await vscode.workspace.findFiles(new vscode.RelativePattern(uri, JS_TS_GLOB), this.excludeGlob()))
-            .filter((file) => !this.open.has(file.toString()));
+            .filter((file) => !this.open.has(file.toString()) && !this.excluded(file));
           for (let i = 0; i < files.length; i += BATCH) {
             const results = await Promise.all(files.slice(i, i + BATCH).map((f) => this.indexFile(f, maxSize)));
             if (results.some(Boolean)) dirty = true;
@@ -181,6 +186,17 @@ export class Workspace implements vscode.Disposable {
       tsConfigWatcher.onDidCreate(reloadConfig),
       tsConfigWatcher.onDidChange(reloadConfig),
       tsConfigWatcher.onDidDelete(reloadConfig),
+      gitIgnoreWatcher,
+      gitIgnoreWatcher.onDidCreate(reloadConfig),
+      gitIgnoreWatcher.onDidChange(reloadConfig),
+      gitIgnoreWatcher.onDidDelete(reloadConfig),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('openjs.index.exclude')) {
+          this.excludes.clear();
+          this.pruneExcluded();
+          this.changed.fire();
+        }
+      }),
       templateWatcher,
       templateWatcher.onDidCreate(onTemplateChange),
       templateWatcher.onDidChange(onTemplateChange),
@@ -244,6 +260,7 @@ export class Workspace implements vscode.Disposable {
     this.envKeys.clear();
     this.reads.clear();
     this.excludes.clear();
+    this.folderExcludes.clear();
   }
 
   isStub(uri: string): boolean {
@@ -260,18 +277,49 @@ export class Workspace implements vscode.Disposable {
   }
 
   private excludeGlob(): string | null {
-    const exclude = vscode.workspace.getConfiguration('openjs.index').get<string[]>('exclude', []);
+    const exclude = [...vscode.workspace.getConfiguration('openjs.index').get<string[]>('exclude', [])];
+    for (const rules of this.folderExcludes.values()) {
+      for (const g of rules.tsGlobs) exclude.push(g);
+    }
     return exclude.length > 0 ? `{${exclude.join(',')}}` : null;
   }
 
+  isExcluded(uri: vscode.Uri): boolean {
+    return this.excluded(uri);
+  }
+
   private excluded(uri: vscode.Uri): boolean {
+    const rel = this.relPathFor(uri);
     const globs = vscode.workspace.getConfiguration('openjs.index', uri).get<string[]>('exclude', []);
     const key = globs.join('\n');
     let compiled = this.excludes.get(key);
     if (!compiled) {
       this.excludes.set(key, compiled = globs.map(globToRegExp));
     }
-    return matchesAny(vscode.workspace.asRelativePath(uri, false), compiled);
+    if (matchesAny(rel, compiled)) return true;
+
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    const rules = folder ? this.folderExcludes.get(folder.uri.toString()) : undefined;
+    if (rules) {
+      if (rules.tsExcludes.length > 0 && matchesAny(rel, rules.tsExcludes)) return true;
+      if (rules.gitIgnore.length > 0 && isGitIgnored(rel, rules.gitIgnore)) return true;
+    }
+    return false;
+  }
+
+  private pruneExcluded(): void {
+    for (const key of [...this.index.files.keys()]) {
+      if (this.stubs.has(key)) continue;
+      if (this.excluded(vscode.Uri.parse(key))) {
+        this.forget(key);
+      }
+    }
+    for (const key of [...this.stimulusRefs.keys()]) {
+      if (this.excluded(vscode.Uri.parse(key))) this.stimulusRefs.delete(key);
+    }
+    for (const key of [...this.envKeys.keys()]) {
+      if (this.excluded(vscode.Uri.parse(key))) this.envKeys.delete(key);
+    }
   }
 
   relPathFor(uri: vscode.Uri): string {
@@ -306,7 +354,7 @@ export class Workspace implements vscode.Disposable {
     }
     const doc = openDoc(key, src, rel, modKey);
     this.open.set(key, { version: document.version, doc });
-    if (this.isIndexable(document.uri)) {
+    if (this.isIndexable(document.uri) && !this.excluded(document.uri)) {
       const prev = this.index.files.get(key);
       const prevSig = prev ? declarationFingerprint(prev) : undefined;
       this.index.set(doc.info);
@@ -411,25 +459,54 @@ export class Workspace implements vscode.Disposable {
     }
   }
 
-  private async loadTsConfig(): Promise<void> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) {
+  private async loadProjectConfig(): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    this.folderExcludes.clear();
+    if (folders.length === 0) {
       this.index.tsconfig = {};
       return;
     }
-    for (const name of ['tsconfig.json', 'jsconfig.json']) {
-      const p = join(folder.uri.fsPath, name);
-      if (existsSync(p)) {
-        try {
-          const text = await readFile(p, 'utf8');
-          this.index.tsconfig = parseTsConfig(text);
-          return;
-        } catch {
-          // ignore
+    let primaryTsConfig: ReturnType<typeof parseTsConfig> = {};
+    for (let idx = 0; idx < folders.length; idx++) {
+      const folder = folders[idx];
+      let tsConfig: ReturnType<typeof parseTsConfig> = {};
+      for (const name of ['tsconfig.json', 'jsconfig.json']) {
+        const p = join(folder.uri.fsPath, name);
+        if (existsSync(p)) {
+          try {
+            const text = await readFile(p, 'utf8');
+            tsConfig = parseTsConfig(text);
+            break;
+          } catch {
+            // ignore
+          }
         }
       }
+      if (idx === 0) primaryTsConfig = tsConfig;
+
+      const tsExcludes = tsExcludeToRegExps(tsConfig.exclude ?? [], tsConfig.outDir);
+      const tsGlobs: string[] = [];
+      for (const raw of [...(tsConfig.exclude ?? []), ...(tsConfig.outDir ? [tsConfig.outDir] : [])]) {
+        const cleaned = raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '').replace(/\/+$/, '');
+        if (!cleaned || cleaned.includes('{') || cleaned.includes(',')) continue;
+        tsGlobs.push(cleaned.includes('*') ? cleaned : `${cleaned}/**`);
+      }
+
+      const gitIgnore: GitIgnoreRule[] = [];
+      for (const giRel of ['.gitignore', join('.git', 'info', 'exclude')]) {
+        const giPath = join(folder.uri.fsPath, giRel);
+        if (existsSync(giPath)) {
+          try {
+            const text = await readFile(giPath, 'utf8');
+            gitIgnore.push(...parseGitIgnore(text));
+          } catch {
+            // ignore
+          }
+        }
+      }
+      this.folderExcludes.set(folder.uri.toString(), { tsExcludes, tsGlobs, gitIgnore });
     }
-    this.index.tsconfig = {};
+    this.index.tsconfig = primaryTsConfig;
   }
 
   private async indexNodeModulesTypes(): Promise<void> {
@@ -507,7 +584,7 @@ export class Workspace implements vscode.Disposable {
     this.indexing = true;
     const run = async (): Promise<void> => {
       const t0 = Date.now();
-      await this.loadTsConfig();
+      await this.loadProjectConfig();
 
       // 1. Bundled ES / DOM / Node .d.ts stubs
       try {
@@ -523,7 +600,8 @@ export class Workspace implements vscode.Disposable {
 
       // 2. Workspace JS/TS files
       const maxSize = this.maxFileSize();
-      const files = await vscode.workspace.findFiles(JS_TS_GLOB, this.excludeGlob());
+      const files = (await vscode.workspace.findFiles(JS_TS_GLOB, this.excludeGlob()))
+        .filter((f) => !this.excluded(f));
       for (let i = 0; i < files.length; i += BATCH) {
         await Promise.all(
           files.slice(i, i + BATCH)
@@ -542,14 +620,16 @@ export class Workspace implements vscode.Disposable {
 
       // 5. Stimulus template references (only when workspace contains Stimulus controllers)
       if (this.hasStimulusControllers()) {
-        const templates = await vscode.workspace.findFiles(TEMPLATE_GLOB, this.excludeGlob());
+        const templates = (await vscode.workspace.findFiles(TEMPLATE_GLOB, this.excludeGlob()))
+          .filter((f) => !this.excluded(f));
         for (let i = 0; i < templates.length; i += BATCH) {
           await Promise.all(templates.slice(i, i + BATCH).map((f) => this.indexTemplateFile(f)));
         }
       }
 
       // 6. `.env*` key names (key names & offsets only; values are never retained)
-      const envFiles = await vscode.workspace.findFiles(ENV_GLOB, this.excludeGlob());
+      const envFiles = (await vscode.workspace.findFiles(ENV_GLOB, this.excludeGlob()))
+        .filter((f) => !this.excluded(f));
       for (let i = 0; i < envFiles.length; i += BATCH) {
         await Promise.all(envFiles.slice(i, i + BATCH).map((f) => this.indexEnvFile(f)));
       }

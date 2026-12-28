@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.4
+
+- **Workspace Indexing Exclusions**: Respect `tsconfig.json` / `jsconfig.json` `exclude` patterns, `compilerOptions.outDir`, `.gitignore` (including comments, anchored/unanchored paths, directory rules, and `!` negations), and `.git/info/exclude` during workspace scanning, file watching, open-editor indexing, and `openjs.formatFiles` so build outputs such as `public/assets/` are excluded from Find References and Reference CodeLenses; watch `.gitignore` and `tsconfig.json`/`jsconfig.json` to prune newly excluded files live.
+
 ## 1.3.3
 
 - **Trusted Publishing**: Automated CI releases to both the Visual Studio Code Marketplace and Open VSX via OIDC Trusted Publishing (zero stored publishing tokens).
