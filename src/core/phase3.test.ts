@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { formatRemoteValue, parseInspectorUrl } from './cdp';
 import { check } from './checks';
+import { isGitIgnored, matchesAny, parseGitIgnore, tsExcludeToRegExps } from './glob';
 import { Index } from './index';
 import { formatMicros, parseCpuProfile } from './profile';
 import { openDoc, Service } from './service';
 import { companionPaths, discoverTests, isTestFilePath } from './testrunner';
 import { parseEslintJson, parseOxlintJson, parseTscOutput } from './tools';
+import { parseTsConfig } from './tsconfig';
 
 describe('Phase 3: CDP, profiler, testrunner, and external tools', () => {
   it('parses V8 inspector URLs and formats remote values', () => {
@@ -84,5 +86,37 @@ describe('Phase 3: CDP, profiler, testrunner, and external tools', () => {
     const problems = check(doc, new Service(index));
     expect(problems.some((p) => p.code === 'too-few-arguments' || p.code === 'too-many-arguments')).toBe(false);
     expect(problems.some((p) => p.code === 'duplicate-case')).toBe(true);
+  });
+
+  it('respects tsconfig.json exclude/outDir and .gitignore rules including negations', () => {
+    const cfg = parseTsConfig(`{
+      // comment
+      "compilerOptions": { "target": "ES2022", "outDir": "./dist" },
+      "exclude": ["public/assets", "**/*.min.js"]
+    }`);
+    expect(cfg.outDir).toBe('./dist');
+    expect(cfg.exclude).toEqual(['public/assets', '**/*.min.js']);
+
+    const tsEx = tsExcludeToRegExps(cfg.exclude ?? [], cfg.outDir);
+    expect(matchesAny('public/assets/app.js', tsEx)).toBe(true);
+    expect(matchesAny('public/assets/chunks/vendor.mjs', tsEx)).toBe(true);
+    expect(matchesAny('dist/index.js', tsEx)).toBe(true);
+    expect(matchesAny('src/bundle.min.js', tsEx)).toBe(true);
+    expect(matchesAny('public/assets2/app.js', tsEx)).toBe(false);
+    expect(matchesAny('src/app.ts', tsEx)).toBe(false);
+
+    const gi = parseGitIgnore([
+      '# Build output',
+      '/public/assets/',
+      '!public/assets/keep.js',
+      '*.generated.ts',
+      'coverage',
+    ].join('\n'));
+    expect(isGitIgnored('public/assets/bundle.js', gi)).toBe(true);
+    expect(isGitIgnored('public/assets/sub/chunk.js', gi)).toBe(true);
+    expect(isGitIgnored('public/assets/keep.js', gi)).toBe(false);
+    expect(isGitIgnored('src/api.generated.ts', gi)).toBe(true);
+    expect(isGitIgnored('packages/web/coverage/lcov.js', gi)).toBe(true);
+    expect(isGitIgnored('src/index.ts', gi)).toBe(false);
   });
 });

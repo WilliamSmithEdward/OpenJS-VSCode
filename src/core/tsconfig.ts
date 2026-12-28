@@ -11,6 +11,8 @@ export interface TsConfig {
   paths?: Record<string, string[]>;
   strict?: boolean;
   jsx?: string;
+  outDir?: string;
+  exclude?: string[];
 }
 
 /** Strips `//`, `/* ... *\/` comments and trailing commas from JSONC text. */
@@ -67,15 +69,22 @@ export function parseTsConfig(src: string): TsConfig {
         paths?: Record<string, string[]>;
         strict?: boolean;
         jsx?: string;
+        outDir?: string;
       };
+      exclude?: unknown;
     };
     const co = raw.compilerOptions ?? {};
+    const exclude = Array.isArray(raw.exclude)
+      ? raw.exclude.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : undefined;
     return {
       target: typeof co.target === 'string' ? co.target : undefined,
       baseUrl: typeof co.baseUrl === 'string' ? co.baseUrl : undefined,
       paths: co.paths && typeof co.paths === 'object' ? co.paths : undefined,
       strict: typeof co.strict === 'boolean' ? co.strict : undefined,
       jsx: typeof co.jsx === 'string' ? co.jsx : undefined,
+      outDir: typeof co.outDir === 'string' && co.outDir.trim() ? co.outDir.trim() : undefined,
+      exclude: exclude && exclude.length > 0 ? exclude : undefined,
     };
   } catch {
     return {};

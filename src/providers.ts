@@ -1247,7 +1247,8 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       const insertSpaces = editorCfg.get<boolean>('insertSpaces', true);
       const engine = vscode.workspace.getConfiguration('openjs.format', root).get<string>('engine', 'openjs');
       const useExternal = engine === 'prettier' || engine === 'biome';
-      const files = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'), '**/node_modules/**');
+      const files = (await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'), '**/node_modules/**'))
+        .filter((f) => !workspace.isExcluded(f));
       const wsEdit = new vscode.WorkspaceEdit();
       let changed = 0;
       for (const file of files) {
