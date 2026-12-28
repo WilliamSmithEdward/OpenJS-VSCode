@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -110,6 +110,18 @@
         "title": "%walkthroughs.start.title%",
         "description": "%walkthroughs.start.description%",
         "steps": [
+          {
+            "id": "builtin",
+            "title": "%walkthroughs.start.steps.builtin.title%",
+            "description": "%walkthroughs.start.steps.builtin.description%",
+            "media": {
+              "markdown": "assets/walkthrough/builtin.md"
+            },
+            "completionEvents": [
+              "onContext:openjs.builtinDisabled",
+              "onCommand:openjs.openBuiltinExtension"
+            ]
+          },
           {
             "id": "runtime",
             "title": "%walkthroughs.start.steps.runtime.title%",

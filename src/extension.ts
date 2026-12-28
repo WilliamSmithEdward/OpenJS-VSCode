@@ -47,7 +47,27 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
     ...registerPkgJson(),
     vscode.commands.registerCommand('openjs.reindex', () => workspace.scan()),
     vscode.commands.registerCommand('openjs.showLog', () => log.show()),
+    vscode.commands.registerCommand('openjs.openBuiltinExtension', () =>
+      vscode.commands.executeCommand('workbench.extensions.search', '@builtin typescript-language-features')),
   );
+
+  const builtinActive = Boolean(vscode.extensions.getExtension('vscode.typescript-language-features'));
+  void vscode.commands.executeCommand('setContext', 'openjs.builtinDisabled', !builtinActive);
+  if (builtinActive && !context.globalState.get<boolean>('openjs.dismissBuiltinNotice', false)) {
+    const disable = vscode.l10n.t('Disable Built-in Features');
+    const dismiss = vscode.l10n.t("Don't Show Again");
+    void vscode.window.showInformationMessage(
+      vscode.l10n.t('VS Code built-in JS/TS language features are enabled and may cause duplicate definitions, hovers, and references alongside OpenJS.'),
+      disable,
+      dismiss,
+    ).then((choice) => {
+      if (choice === disable) {
+        void vscode.commands.executeCommand('openjs.openBuiltinExtension');
+      } else if (choice === dismiss) {
+        void context.globalState.update('openjs.dismissBuiltinNotice', true);
+      }
+    });
+  }
 
   void workspace.scan();
 

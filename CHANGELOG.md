@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.5
+
+- **Built-in Language Features Collision Guidance**: Added a dismissible one-time activation notice when VS Code's built-in JS/TS language features extension is enabled alongside OpenJS (with a one-click button to open Extensions filtered to `@builtin typescript-language-features`), added a corresponding step to the Welcome Walkthrough, and documented how to disable built-in language features while keeping syntax basics enabled in `README.md`.
+
 ## 1.3.4
 
 - **Workspace Indexing Exclusions**: Respect `tsconfig.json` / `jsconfig.json` `exclude` patterns, `compilerOptions.outDir`, `.gitignore` (including comments, anchored/unanchored paths, directory rules, and `!` negations), and `.git/info/exclude` during workspace scanning, file watching, open-editor indexing, and `openjs.formatFiles` so build outputs such as `public/assets/` are excluded from Find References and Reference CodeLenses; watch `.gitignore` and `tsconfig.json`/`jsconfig.json` to prune newly excluded files live.
