@@ -7,6 +7,8 @@
   "viewsWelcome.profile.contents": "Run **OpenJS: Profile Current File** or open a V8 `.cpuprofile` to inspect hot functions.\n[Open Profile...](command:openjs.openProfile)",
   "walkthroughs.start.title": "Get started with OpenJS",
   "walkthroughs.start.description": "Configure Node.js, step debugging, and testing for your JavaScript and TypeScript workspace.",
+  "walkthroughs.start.steps.builtin.title": "Disable built-in JS/TS language features",
+  "walkthroughs.start.steps.builtin.description": "Prevent duplicate definitions, hovers, and references by disabling VS Code's built-in JS/TS language features while keeping syntax basics enabled.",
   "walkthroughs.start.steps.runtime.title": "Check your Node.js runtime",
   "walkthroughs.start.steps.runtime.description": "Language intelligence works immediately with no runtime installed. Configure `openjs.node.executable` if Node.js is not on PATH.",
   "walkthroughs.start.steps.debug.title": "Step debug with zero setup",

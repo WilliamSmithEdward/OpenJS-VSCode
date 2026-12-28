@@ -80,6 +80,18 @@ Verified across **50 major open-source JS/TS repositories** (**214,759 files,
 | Material UI    | 28,605 | 28.21 MB |  0.008 ms |       0.132 ms |   0.38 ms |   0.21 ms |
 | Webpack        | 35,722 | 31.59 MB |  0.037 ms |       0.123 ms |   0.34 ms |   0.25 ms |
 
+## Avoiding Duplicate Results
+
+VS Code ships with built-in JavaScript and TypeScript language features enabled
+by default, which can produce duplicate Go to Definition entries, hovers,
+completions, and references alongside OpenJS. To avoid collisions:
+
+1. Open the **Extensions** view (`Ctrl+Shift+X`) and search
+   `@builtin typescript-language-features`.
+2. Click **Disable** (or **Disable (Workspace)**).
+3. Keep the built-in **JavaScript** and **TypeScript Language Basics**
+   extensions enabled so TextMate syntax highlighting continues to work.
+
 ## Developing
 
     npm install
