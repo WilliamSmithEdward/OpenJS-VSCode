@@ -160,7 +160,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
   });
 
   const refresh = (editor: vscode.TextEditor): void => {
-    if (!isJsTsDocument(editor.document) || editor.document.isClosed) return;
+    if (!isJsTsDocument(editor.document) || editor.document.isClosed || !workspace.isIndexable(editor.document.uri)) return;
     const keywords = vscode.workspace.getConfiguration('openjs.todo', editor.document.uri)
       .get<string[]>('keywords', ['TODO', 'FIXME', 'HACK', 'XXX', 'BUG']);
     const doc = workspace.doc(editor.document);
@@ -977,6 +977,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     vscode.languages.registerCodeLensProvider(SELECTOR, {
       onDidChangeCodeLenses: lensesChanged.event,
       provideCodeLenses(document) {
+        if (!workspace.isIndexable(document.uri)) return [];
         const cfg = vscode.workspace.getConfiguration('openjs.codeLens', document.uri);
         const showRefs = cfg.get<boolean>('references', true);
         const showImpl = cfg.get<boolean>('implementations', true);

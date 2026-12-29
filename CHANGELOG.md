@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.6
+
+- **Fresh Diagnostics & Diff-Editor Polish**: Flushed dirty open buffers in `Workspace.docAt()` / `textAt()` so workspace diagnostic sweeps, Find References, and CodeLenses always evaluate the latest in-memory edits; subscribed to `onDidChangeDeclarations` so cross-file diagnostics refresh immediately when a dependency's signatures change; cleared stale external linter (`ESLint`/`Biome`/`Oxlint`/`tsc`) diagnostics on buffer edits and added per-file/workspace generation guards against out-of-order overwrites; added a `document.isClosed` guard in `checkDocument()`; and gated `provideCodeLenses` and TODO highlights on `workspace.isIndexable()` so read-only virtual diff snapshots (such as Copilot Edits or Git diff panes) do not render duplicate CodeLenses or TODO highlights.
+
 ## 1.3.5
 
 - **Built-in Language Features Collision Guidance**: Added a dismissible one-time activation notice when VS Code's built-in JS/TS language features extension is enabled alongside OpenJS (with a one-click button to open Extensions filtered to `@builtin typescript-language-features`), added a corresponding step to the Welcome Walkthrough, and documented how to disable built-in language features while keeping syntax basics enabled in `README.md`.
