@@ -367,6 +367,7 @@ export class Workspace implements vscode.Disposable {
   }
 
   async textAt(uri: string): Promise<Text | undefined> {
+    this.flush();
     const open = this.open.get(uri);
     if (open) return open.doc;
     try {
@@ -381,6 +382,7 @@ export class Workspace implements vscode.Disposable {
   }
 
   async docAt(uri: string): Promise<Doc | undefined> {
+    this.flush();
     const open = this.open.get(uri);
     if (open) return open.doc;
     const text = await this.textAt(uri);

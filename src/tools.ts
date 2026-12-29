@@ -60,6 +60,9 @@ export interface Tools {
 
 export function registerTools(log: vscode.LogOutputChannel): Tools {
   const collection = vscode.languages.createDiagnosticCollection('openjs-tools');
+  const fileGen = new Map<string, number>();
+  let genSeq = 0;
+  let wsGen = 0;
 
   const resolveBin = (folder: vscode.WorkspaceFolder, bin: string, custom: string): [string, string[]] | undefined => {
     if (custom) {
@@ -175,30 +178,62 @@ export function registerTools(log: vscode.LogOutputChannel): Tools {
     format: formatExternal,
     disposables: [
       collection,
+      {
+        dispose: () => {
+          wsGen++;
+          fileGen.clear();
+        },
+      },
+      vscode.workspace.onDidChangeTextDocument((event) => {
+        if (event.contentChanges.length === 0 || !isJsTsDocument(event.document)) return;
+        const key = event.document.uri.toString();
+        fileGen.set(key, ++genSeq);
+        collection.delete(event.document.uri);
+      }),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        fileGen.delete(doc.uri.toString());
+      }),
       vscode.workspace.onDidDeleteFiles((e) => {
-        for (const uri of e.files) collection.delete(uri);
+        for (const uri of e.files) {
+          fileGen.delete(uri.toString());
+          collection.delete(uri);
+        }
+      }),
+      vscode.workspace.onDidRenameFiles((e) => {
+        for (const { oldUri } of e.files) {
+          fileGen.delete(oldUri.toString());
+          collection.delete(oldUri);
+        }
       }),
       vscode.workspace.onDidSaveTextDocument(async (doc) => {
         if (!vscode.workspace.isTrusted || !isJsTsDocument(doc)) return;
         const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
         if (!folder) return;
+        const key = doc.uri.toString();
+        const gen = ++genSeq;
+        fileGen.set(key, gen);
         const all: ExternalDiagnostic[] = [];
         for (const spec of ANALYZERS) {
+          if (fileGen.get(key) !== gen || doc.isClosed) return;
           const mode = vscode.workspace.getConfiguration(`openjs.${spec.id}`, doc.uri).get<string>('run', spec.id === 'tsc' ? 'never' : 'onSave');
           if (mode === 'onSave') {
             all.push(...(await runAnalyzer(spec, folder, doc.uri.fsPath)));
           }
         }
+        if (fileGen.get(key) !== gen || doc.isClosed) return;
         publish(all, folder, doc.uri);
       }),
       vscode.commands.registerCommand('openjs.analyseWorkspace', async () => {
         if (!vscode.workspace.isTrusted) return;
         const folder = vscode.workspace.workspaceFolders?.[0];
         if (!folder) return;
+        const myWsGen = ++wsGen;
         const all: ExternalDiagnostic[] = [];
         for (const spec of ANALYZERS) {
+          if (myWsGen !== wsGen) return;
           all.push(...(await runAnalyzer(spec, folder)));
         }
+        if (myWsGen !== wsGen) return;
         publish(all, folder);
         void vscode.window.showInformationMessage(vscode.l10n.t('Workspace analysis finished ({0} issue(s)).', all.length));
       }),
