@@ -317,7 +317,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   };
 
   const checkDocument = (document: vscode.TextDocument): void => {
-    if (!isJsTsDocument(document)) return;
+    if (document.isClosed || !isJsTsDocument(document)) return;
     if (!workspace.isIndexable(document.uri)) {
       diagnostics.delete(document.uri);
       cachedProblems.delete(document.uri.toString());
@@ -483,6 +483,13 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
     workspace.onDidChange(() => {
       scheduleWorkspaceCheck();
       scheduleLensRefresh();
+    }),
+    workspace.onDidChangeDeclarations((changedUri) => {
+      for (const doc of vscode.workspace.textDocuments) {
+        if (!doc.isClosed && isJsTsDocument(doc) && doc.uri.toString() !== changedUri) {
+          scheduleCheck(doc);
+        }
+      }
     }),
     vscode.workspace.onDidDeleteFiles((e) => {
       for (const uri of e.files) {
