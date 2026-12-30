@@ -130,14 +130,18 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     const target = configuredTarget || workspace.index.tsconfig.target || 'ES2025';
     const label = detectedVersion ? `Node ${detectedVersion}` : vscode.l10n.t('Node.js not found');
     const icon = workspace.indexing ? '$(sync~spin)' : detectedVersion ? '$(symbol-namespace)' : '$(warning)';
+    const counts = workspace.counts();
     const indexed = workspace.indexing
       ? vscode.l10n.t('Indexing workspace...')
-      : vscode.l10n.t('{0} files, {1} symbols', workspace.index.files.size, workspace.index.symbolCount);
+      : vscode.l10n.t('{0} files, {1} symbols', counts.files, counts.symbols);
+    const stubNote = !workspace.indexing && counts.stubFiles > 0
+      ? ` (${vscode.l10n.t('+{0} built-in stubs, {1} symbols', counts.stubFiles, counts.stubSymbols)})`
+      : '';
     statusBar.text = `${icon} OpenJS (${target})`;
     statusBar.tooltip = new vscode.MarkdownString(
       `**OpenJS** (${target})\n\n`
       + `${label} (\`${activeExe}\`)\n\n`
-      + `${indexed}\n\n`
+      + `${indexed}${stubNote}\n\n`
       + `_${vscode.l10n.t('Click to open OpenJS Settings')}_`,
     );
     statusBar.show();
@@ -149,6 +153,9 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
         : vscode.l10n.t('Default');
     indexStatus.busy = workspace.indexing;
     indexStatus.text = workspace.indexing ? vscode.l10n.t('Indexing') : indexed;
+    indexStatus.detail = !workspace.indexing && counts.stubFiles > 0
+      ? vscode.l10n.t('+{0} built-in stubs, {1} symbols', counts.stubFiles, counts.stubSymbols)
+      : undefined;
     void vscode.commands.executeCommand('setContext', 'openjs.nodeFound', Boolean(detectedVersion));
     changed.fire();
   };
@@ -169,14 +176,17 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     onDidChangeTreeData: changed.event,
     getChildren(row) {
       if (!row) {
+        const counts = workspace.counts();
         const statusRows: Row[] = [
           {
             status: vscode.l10n.t('Index'),
             detail: workspace.indexing
               ? vscode.l10n.t('indexing...')
-              : vscode.l10n.t('{0} files, {1} symbols', workspace.index.files.size, workspace.index.symbolCount),
+              : vscode.l10n.t('{0} files, {1} symbols', counts.files, counts.symbols),
             icon: workspace.indexing ? 'sync~spin' : 'database',
-            tooltip: vscode.l10n.t('The symbols OpenJS knows of, from the workspace, @types, and bundled stubs.'),
+            tooltip: !workspace.indexing && counts.stubFiles > 0
+              ? vscode.l10n.t('{0} workspace files, {1} symbols (+{2} built-in stubs, {3} symbols)', counts.files, counts.symbols, counts.stubFiles, counts.stubSymbols)
+              : vscode.l10n.t('The symbols OpenJS knows of, from the workspace, @types, and bundled stubs.'),
           },
           detectedVersion
             ? {

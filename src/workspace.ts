@@ -267,6 +267,23 @@ export class Workspace implements vscode.Disposable {
     return this.stubs.has(uri);
   }
 
+  counts(): { files: number; symbols: number; stubFiles: number; stubSymbols: number } {
+    let files = 0;
+    let symbols = 0;
+    let stubFiles = 0;
+    let stubSymbols = 0;
+    for (const [uri, info] of this.index.files) {
+      if (this.stubs.has(uri)) {
+        stubFiles++;
+        stubSymbols += info.symbols.length;
+      } else {
+        files++;
+        symbols += info.symbols.length;
+      }
+    }
+    return { files, symbols, stubFiles, stubSymbols };
+  }
+
   isIndexable(uri: vscode.Uri): boolean {
     return uri.scheme === 'file' || uri.scheme === 'untitled'
       || vscode.workspace.workspaceFolders?.some((f) => f.uri.scheme === uri.scheme) === true;

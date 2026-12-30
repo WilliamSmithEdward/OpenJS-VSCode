@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.7
+
+- **Index Count Clarity**: Separated bundled ES/DOM/Node `.d.ts` stub counts from workspace file and symbol counts in the Launchpad `Index` row, Status Bar tooltip, and `OpenJS Index` Language Status item (`0 files, 0 symbols` when no folder is open, with built-in stubs shown separately in the tooltip and detail).
+
 ## 1.3.6
 
 - **Fresh Diagnostics & Diff-Editor Polish**: Flushed dirty open buffers in `Workspace.docAt()` / `textAt()` so workspace diagnostic sweeps, Find References, and CodeLenses always evaluate the latest in-memory edits; subscribed to `onDidChangeDeclarations` so cross-file diagnostics refresh immediately when a dependency's signatures change; cleared stale external linter (`ESLint`/`Biome`/`Oxlint`/`tsc`) diagnostics on buffer edits and added per-file/workspace generation guards against out-of-order overwrites; added a `document.isClosed` guard in `checkDocument()`; and gated `provideCodeLenses` and TODO highlights on `workspace.isIndexable()` so read-only virtual diff snapshots (such as Copilot Edits or Git diff panes) do not render duplicate CodeLenses or TODO highlights.
