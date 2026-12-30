@@ -75,6 +75,12 @@
       "javascript.suggest.enabled": false,
       "typescript.suggest.enabled": false
     },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "openjs.mcp",
+        "label": "%mcpServerDefinitionProviders.openjs.label%"
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {
@@ -870,6 +876,18 @@
             "scope": "machine-overridable",
             "default": "",
             "description": "%configuration.Testing.test.command.description%"
+          }
+        }
+      },
+      {
+        "title": "%configuration.Mcp.title%",
+        "properties": {
+          "openjs.mcp.enabled": {
+            "type": "boolean",
+            "order": 0,
+            "scope": "window",
+            "default": true,
+            "description": "%configuration.Mcp.mcp.enabled.description%"
           }
         }
       }

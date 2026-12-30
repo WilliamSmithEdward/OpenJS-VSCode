@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { registerDebugger } from './debugger';
 import { registerLaunchpad } from './launchpad';
+import { registerMcp } from './mcp';
 import { registerMove } from './move';
 import { registerPaste } from './paste';
 import { registerPkgJson } from './pkgjson';
@@ -38,6 +39,7 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
     ...tools.disposables,
     ...todos.disposables,
     ...registerLaunchpad(workspace, log),
+    ...registerMcp(workspace, String(context.extension.packageJSON?.version ?? '0.0.0'), log),
     ...registerDebugger(),
     ...profiler.disposables,
     ...testing.disposables,

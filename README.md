@@ -55,6 +55,13 @@ dependencies, no account, no telemetry, and no paid tier.
   expandable caller tree and inline hot-line editor costs.
 - **Frameworks**: Express / Fastify / Hono HTTP route keys and `process.env`
   environment variable key extraction.
+- **Built-in MCP Server**: Zero-dependency loopback Streamable HTTP MCP server
+  (`vscode.lm.registerMcpServerDefinitionProvider`, VS Code 1.101+) exposing
+  10 read-only code intelligence tools (workspace summary, symbol search and
+  file outline, symbol info/JSDoc, definitions/overrides/implementations,
+  cross-file references, live diagnostics, call hierarchy, type hierarchy,
+  module graph, and test discovery) directly from the live workspace index.
+  Controlled by `openjs.mcp.enabled`.
 
 ## Performance
 

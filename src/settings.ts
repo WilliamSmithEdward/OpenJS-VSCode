@@ -159,6 +159,14 @@ export const SECTIONS: Section[] = [
       { key: 'test.command', label: 'Custom Test Command', description: 'Override auto-detected Vitest / Jest / node --test command.', type: 'string', defaultValue: '', placeholder: 'Auto-detect (vitest / jest / node --test)' },
     ],
   },
+  {
+    id: 'mcp',
+    title: 'MCP Server',
+    subtitle: 'Expose live read-only OpenJS code intelligence to AI agents over loopback Streamable HTTP.',
+    items: [
+      { key: 'mcp.enabled', label: 'Enable MCP Server', description: 'Expose definitions, references, symbols, types, hierarchies, module graph, diagnostics, and tests to MCP-capable agents in VS Code.', type: 'boolean', defaultValue: true },
+    ],
+  },
 ];
 
 function readState(scope: 'workspace' | 'global'): { values: Record<string, unknown>; modified: Record<string, boolean>; hasWorkspace: boolean } {

@@ -88,5 +88,8 @@
   "configuration.CodeLensandInlayHints.inlayHints.returnTypes.description": "Show inferred return type hints for untyped functions.",
   "configuration.CodeLensandInlayHints.todo.keywords.description": "Keywords highlighted inside comments.",
   "configuration.Testing.title": "Testing",
-  "configuration.Testing.test.command.description": "Custom test runner command (defaults to auto-detecting Vitest, Jest, or node --test)."
+  "configuration.Testing.test.command.description": "Custom test runner command (defaults to auto-detecting Vitest, Jest, or node --test).",
+  "configuration.Mcp.title": "MCP Server",
+  "configuration.Mcp.mcp.enabled.description": "Expose OpenJS code intelligence tools (definitions, references, symbols, types, hierarchies, module graph, diagnostics, tests) via a local loopback MCP server in VS Code.",
+  "mcpServerDefinitionProviders.openjs.label": "OpenJS"
 }

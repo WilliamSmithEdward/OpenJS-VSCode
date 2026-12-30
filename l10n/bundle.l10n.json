@@ -58,6 +58,7 @@
   "Open a JavaScript or TypeScript file to profile it.": "Open a JavaScript or TypeScript file to profile it.",
   "Open a JavaScript or TypeScript file to run it.": "Open a JavaScript or TypeScript file to run it.",
   "Open a workspace folder to run npm.": "Open a workspace folder to run npm.",
+  "OpenJS": "OpenJS",
   "OpenJS Index": "OpenJS Index",
   "OpenJS Settings": "OpenJS Settings",
   "Opens a V8 .cpuprofile file in the Profile view.": "Opens a V8 .cpuprofile file in the Profile view.",
