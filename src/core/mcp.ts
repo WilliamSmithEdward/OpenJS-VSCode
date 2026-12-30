@@ -30,7 +30,21 @@ const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const HEADERS_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const KEEP_ALIVE_TIMEOUT_MS = 15_000;
 const MAX_SESSIONS = 128;
+const MAX_BATCH_SIZE = 32;
+
+const STRUCTURED_CONTENT_VERSIONS = new Set<string>(['2025-11-25', '2025-06-18']);
+const VALID_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+const RESERVED_WORDS = new Set([
+  'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
+  'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for',
+  'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super',
+  'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with',
+  'yield', 'let', 'static', 'implements', 'interface', 'package', 'private',
+  'protected', 'public', 'await',
+]);
 
 const SERVER_INSTRUCTIONS = [
   'OpenJS provides fast, AST- and type-indexed JavaScript/TypeScript code intelligence directly from the open VS Code workspace (including unsaved editor buffers).',
@@ -219,6 +233,8 @@ export class McpServer {
       });
     });
     server.headersTimeout = HEADERS_TIMEOUT_MS;
+    server.requestTimeout = REQUEST_TIMEOUT_MS;
+    server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -346,6 +362,12 @@ export class McpServer {
       res.end(JSON.stringify(rpcError(null, -32600, 'Invalid Request')));
       return;
     }
+    if (Array.isArray(parsed) && messages.length > MAX_BATCH_SIZE) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(rpcError(null, -32600, `Batch size exceeds maximum of ${MAX_BATCH_SIZE}`)));
+      return;
+    }
 
     const incomingSessionId = typeof req.headers['mcp-session-id'] === 'string'
       ? req.headers['mcp-session-id']
@@ -369,7 +391,7 @@ export class McpServer {
     const responses: JsonRpcResponse[] = [];
     try {
       for (const msg of messages) {
-        const outcome = await this.handleRpcMessage(msg, abortController.signal);
+        const outcome = await this.handleRpcMessage(msg, abortController.signal, negotiatedVersion);
         if (outcome.sessionId) createdSessionId = outcome.sessionId;
         if (outcome.protocolVersion) negotiatedVersion = outcome.protocolVersion;
         if (outcome.response) responses.push(outcome.response);
@@ -401,6 +423,7 @@ export class McpServer {
   private async handleRpcMessage(
     msg: JsonRpcRequest,
     signal: AbortSignal,
+    sessionProtocolVersion?: string,
   ): Promise<{ response?: JsonRpcResponse; sessionId?: string; protocolVersion?: string }> {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
       return { response: rpcError(null, -32600, 'Invalid Request') };
@@ -459,7 +482,7 @@ export class McpServer {
         return { response: { jsonrpc: '2.0', id, result: { tools: this.toolListPayload } } };
 
       case 'tools/call':
-        return { response: await this.handleToolCall(id, msg.params, signal) };
+        return { response: await this.handleToolCall(id, msg.params, signal, sessionProtocolVersion) };
 
       default:
         return { response: rpcError(id, -32601, `Method not found: ${msg.method}`) };
@@ -470,6 +493,7 @@ export class McpServer {
     id: string | number | null,
     params: unknown,
     signal: AbortSignal,
+    protocolVersion?: string,
   ): Promise<JsonRpcResponse> {
     if (!params || typeof params !== 'object') {
       return rpcError(id, -32602, 'Invalid params: expected object');
@@ -486,6 +510,7 @@ export class McpServer {
       return rpcError(id, -32602, 'Invalid params: arguments must be an object');
     }
     const args = (rawArgs as Record<string, unknown> | undefined) ?? {};
+    const allowStructured = !protocolVersion || STRUCTURED_CONTENT_VERSIONS.has(protocolVersion);
     try {
       const result = await tool.invoke(args, signal);
       return {
@@ -493,7 +518,7 @@ export class McpServer {
         id,
         result: {
           content: [{ type: 'text', text: result.text }],
-          ...(result.structuredContent ? { structuredContent: result.structuredContent } : {}),
+          ...(allowStructured && result.structuredContent ? { structuredContent: result.structuredContent } : {}),
           ...(result.isError ? { isError: true } : {}),
         },
       };
@@ -542,6 +567,34 @@ function lineColToOffset(src: string, line: number, column = 1): number {
   const lineEnd = clampedLine < starts.length ? starts[clampedLine] - 1 : src.length;
   const colOffset = Math.max(0, Math.floor(column) - 1);
   return Math.min(lineStart + colOffset, lineEnd);
+}
+
+/**
+ * Resolves a 1-based line + optional 1-based column to a character offset.
+ * When `explicitColumn` is omitted, snaps to a declaration's identifier on
+ * that line if one exists, otherwise the first non-whitespace character.
+ */
+function resolveOffsetOnLine(doc: Doc, line: number, explicitColumn?: number): number {
+  if (explicitColumn !== undefined) {
+    return lineColToOffset(doc.src, line, explicitColumn);
+  }
+  const starts = buildLineStarts(doc.src);
+  const clampedLine = Math.max(1, Math.min(Math.floor(line), starts.length));
+  const lineStart = starts[clampedLine - 1];
+  const lineEnd = clampedLine < starts.length ? starts[clampedLine] - 1 : doc.src.length;
+
+  for (const s of doc.info.symbols) {
+    if (s.nameStart >= lineStart && s.nameStart <= lineEnd) return s.nameStart;
+    if (s.members) {
+      for (const m of s.members) {
+        if (m.nameStart >= lineStart && m.nameStart <= lineEnd) return m.nameStart;
+      }
+    }
+  }
+
+  let off = lineStart;
+  while (off < lineEnd && (doc.src[off] === ' ' || doc.src[off] === '\t')) off++;
+  return off;
 }
 
 function linePreview(src: string, starts: readonly number[], offset: number): string {
@@ -616,7 +669,7 @@ async function resolveTargetSym(
 ): Promise<{ sym?: Sym; doc?: Doc; offset?: number; localName?: string; localScope?: import('./ast').Node; localStart?: number; localEnd?: number; error?: string }> {
   const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
   const line = typeof args.line === 'number' && Number.isFinite(args.line) ? args.line : undefined;
-  const column = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : 1;
+  const explicitColumn = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : undefined;
   const symbol = typeof args.symbol === 'string' && args.symbol.trim() ? args.symbol.trim() : undefined;
 
   if (file && line !== undefined) {
@@ -624,9 +677,9 @@ async function resolveTargetSym(
     if (!uri) return { error: `File not found in workspace: ${file}` };
     const doc = await host.docAt(uri);
     if (!doc) return { error: `Could not read file: ${file}` };
-    const offset = lineColToOffset(doc.src, line, column);
+    const offset = resolveOffsetOnLine(doc, line, explicitColumn);
     const resolved = host.service.resolve(doc, offset, true);
-    if (!resolved) return { doc, offset, error: `No symbol found at ${host.displayPath(uri)}:${line}:${column}` };
+    if (!resolved) return { doc, offset, error: `No symbol found at ${host.displayPath(uri)}:${line}:${explicitColumn ?? 1}` };
     if (resolved.local) {
       return {
         doc,
@@ -649,6 +702,149 @@ async function resolveTargetSym(
   }
 
   return { error: 'Provide either { file, line, column? } or { symbol }.' };
+}
+
+interface RefEntry {
+  file: string;
+  line: number;
+  column: number;
+  endColumn: number;
+  preview: string;
+}
+
+async function collectReferences(
+  host: McpToolHost,
+  target: Awaited<ReturnType<typeof resolveTargetSym>>,
+  options: { includeDeclaration: boolean; includeTemplates: boolean; limit: number; signal: AbortSignal },
+): Promise<{
+  symbol: string;
+  kind: string;
+  total: number;
+  truncated: boolean;
+  references: RefEntry[];
+  cancelled?: boolean;
+  error?: string;
+}> {
+  const { includeDeclaration, includeTemplates, limit, signal } = options;
+  const refs: RefEntry[] = [];
+  let total = 0;
+
+  if (target.localName && target.doc) {
+    const starts = buildLineStarts(target.doc.src);
+    const all = host.service.referencesInDoc(target.doc, target.localName, target.localScope)
+      .filter((r) => includeDeclaration || r.start !== target.localStart || r.end !== target.localEnd);
+    total = all.length;
+    for (const r of all.slice(0, limit)) {
+      const startPos = offsetToLineCol(starts, r.start);
+      const endPos = offsetToLineCol(starts, r.end);
+      refs.push({
+        file: host.displayPath(target.doc.uri),
+        line: startPos.line,
+        column: startPos.column,
+        endColumn: endPos.line === startPos.line ? endPos.column : startPos.column + (r.end - r.start),
+        preview: linePreview(target.doc.src, starts, r.start),
+      });
+    }
+    return {
+      symbol: target.localName,
+      kind: 'local',
+      total,
+      truncated: total > refs.length,
+      references: refs,
+    };
+  }
+
+  const sym = target.sym;
+  if (!sym) {
+    return { symbol: '', kind: '', total: 0, truncated: false, references: [], error: 'Could not resolve target symbol.' };
+  }
+
+  const pushRef = (uri: string, src: string, starts: readonly number[], start: number, end: number): void => {
+    total++;
+    if (refs.length < limit) {
+      const startPos = offsetToLineCol(starts, start);
+      const endPos = offsetToLineCol(starts, end);
+      refs.push({
+        file: host.displayPath(uri),
+        line: startPos.line,
+        column: startPos.column,
+        endColumn: endPos.line === startPos.line ? endPos.column : startPos.column + (end - start),
+        preview: linePreview(src, starts, start),
+      });
+    }
+  };
+
+  const ownerInfo = host.index.files.get(sym.uri);
+  const controllerId = ownerInfo && !ownerInfo.isDts ? stimulusIdentifier(ownerInfo.relPath) : undefined;
+
+  if (sym.name === 'default') {
+    if (ownerInfo) {
+      for (const f of host.index.files.values()) {
+        if (signal.aborted) {
+          return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+        }
+        if (f.uri === sym.uri || f.isDts) continue;
+        for (const imp of f.imports) {
+          if (imp.imported !== 'default') continue;
+          if (host.index.resolveModule(f, imp.specifier).some((m) => m.uri === sym.uri)) {
+            const text = await host.textAt(f.uri);
+            if (text) pushRef(f.uri, text.src, buildLineStarts(text.src), imp.start, imp.end);
+          }
+        }
+      }
+    }
+    if (includeDeclaration) {
+      const text = await host.textAt(sym.uri);
+      if (text) pushRef(sym.uri, text.src, buildLineStarts(text.src), sym.nameStart, sym.nameEnd);
+    }
+  } else {
+    const candidateUris = host.candidateUris(sym.name);
+    for (let i = 0; i < candidateUris.length; i += 32) {
+      if (signal.aborted) {
+        return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+      }
+      const batch = await Promise.all(
+        candidateUris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
+      );
+      for (const { uri: u, doc: candidate } of batch) {
+        if (!candidate) continue;
+        const matches = host.service.referencesInDoc(candidate, sym.name);
+        if (matches.length === 0) continue;
+        const starts = buildLineStarts(candidate.src);
+        for (const r of matches) {
+          if (!includeDeclaration && u === sym.uri && r.start === sym.nameStart && r.end === sym.nameEnd) {
+            continue;
+          }
+          pushRef(u, candidate.src, starts, r.start, r.end);
+        }
+      }
+    }
+  }
+
+  if (includeTemplates && controllerId) {
+    const templateRefs = sym.kind === 'class'
+      ? host.stimulusControllerRefs(controllerId)
+      : sym.kind === 'method'
+        ? host.stimulusActionRefs(controllerId, sym.name)
+        : sym.kind === 'property' && sym.name === 'targets'
+          ? host.stimulusTargetRefs(controllerId)
+          : [];
+    for (const tr of templateRefs) {
+      if (signal.aborted) {
+        return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+      }
+      const text = await host.textAt(tr.uri);
+      if (text) pushRef(tr.uri, text.src, buildLineStarts(text.src), tr.start, tr.end);
+    }
+  }
+
+  return {
+    symbol: sym.fqn,
+    kind: sym.kind,
+    total,
+    truncated: total > refs.length,
+    references: refs,
+  };
 }
 
 async function symLocation(
@@ -818,7 +1014,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         await host.ready();
         const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
         const line = typeof args.line === 'number' && Number.isFinite(args.line) ? args.line : undefined;
-        const column = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : 1;
+        const explicitColumn = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : undefined;
         const symbol = typeof args.symbol === 'string' && args.symbol.trim() ? args.symbol.trim() : undefined;
         const cache = new Map<string, readonly number[]>();
 
@@ -827,19 +1023,20 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           if (!uri) return fail(`File not found in workspace: ${file}`);
           const doc = await host.docAt(uri);
           if (!doc) return fail(`Could not read file: ${file}`);
-          const offset = lineColToOffset(doc.src, line, column);
+          const offset = resolveOffsetOnLine(doc, line, explicitColumn);
+          const pos = offsetToLineCol(buildLineStarts(doc.src), offset);
           const hover = host.service.hover(doc, offset);
           const resolved = host.service.resolve(doc, offset, true);
           const typeSym = host.service.typeOfAt(doc, offset);
           if (!hover && !resolved) {
-            return fail(`No symbol or type info at ${host.displayPath(uri)}:${line}:${column}`);
+            return fail(`No symbol or type info at ${host.displayPath(uri)}:${line}:${explicitColumn ?? 1}`);
           }
           const primary = resolved?.syms[0];
           const declaration = primary ? await symLocation(host, primary, cache) : null;
           return ok({
             file: host.displayPath(uri),
-            line,
-            column,
+            line: pos.line,
+            column: pos.column,
             signature: hover?.signature ?? (primary ? formatSymSignature(primary) : resolved?.local ? `${resolved.local.name}${resolved.local.type ? `: ${resolved.local.type}` : ''}` : null),
             kind: primary?.kind ?? (resolved?.local ? 'local' : null),
             fqn: primary?.fqn ?? null,
@@ -906,7 +1103,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         await host.ready();
         const file = typeof args.file === 'string' ? args.file.trim() : '';
         const line = typeof args.line === 'number' && Number.isFinite(args.line) ? args.line : undefined;
-        const column = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : 1;
+        const explicitColumn = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : undefined;
         const kind = typeof args.kind === 'string' ? args.kind : 'all';
         if (!file || line === undefined) return fail('Provide { file, line, column? }.');
 
@@ -914,7 +1111,8 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         if (!uri) return fail(`File not found in workspace: ${file}`);
         const doc = await host.docAt(uri);
         if (!doc) return fail(`Could not read file: ${file}`);
-        const offset = lineColToOffset(doc.src, line, column);
+        const offset = resolveOffsetOnLine(doc, line, explicitColumn);
+        const resolvedPos = offsetToLineCol(buildLineStarts(doc.src), offset);
         const resolved = host.service.resolve(doc, offset, true);
         const cache = new Map<string, readonly number[]>();
 
@@ -983,8 +1181,8 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
 
         return ok({
           file: host.displayPath(uri),
-          line,
-          column,
+          line: resolvedPos.line,
+          column: resolvedPos.column,
           definitions,
           typeDefinitions,
           implementations,
@@ -1010,114 +1208,28 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('Find References'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const includeDeclaration = args.includeDeclaration !== false;
         const limit = clampLimit(args.limit, 100, 500);
         const target = await resolveTargetSym(host, args);
         if (target.error) return fail(target.error);
 
-        const refs: Array<{ file: string; line: number; column: number; preview: string }> = [];
-        let total = 0;
-
-        if (target.localName && target.doc) {
-          const starts = buildLineStarts(target.doc.src);
-          const all = host.service.referencesInDoc(target.doc, target.localName, target.localScope)
-            .filter((r) => includeDeclaration || r.start !== target.localStart || r.end !== target.localEnd);
-          total = all.length;
-          for (const r of all.slice(0, limit)) {
-            const pos = offsetToLineCol(starts, r.start);
-            refs.push({
-              file: host.displayPath(target.doc.uri),
-              ...pos,
-              preview: linePreview(target.doc.src, starts, r.start),
-            });
-          }
-          return ok({
-            symbol: target.localName,
-            kind: 'local',
-            total,
-            truncated: total > refs.length,
-            references: refs,
-          });
-        }
-
-        const sym = target.sym;
-        if (!sym) return fail('Could not resolve target symbol.');
-
-        const pushRef = (uri: string, src: string, starts: readonly number[], start: number): void => {
-          total++;
-          if (refs.length < limit) {
-            const pos = offsetToLineCol(starts, start);
-            refs.push({
-              file: host.displayPath(uri),
-              ...pos,
-              preview: linePreview(src, starts, start),
-            });
-          }
-        };
-
-        const ownerInfo = host.index.files.get(sym.uri);
-        const controllerId = ownerInfo && !ownerInfo.isDts ? stimulusIdentifier(ownerInfo.relPath) : undefined;
-
-        if (sym.name === 'default') {
-          if (ownerInfo) {
-            for (const f of host.index.files.values()) {
-              if (f.uri === sym.uri || f.isDts) continue;
-              for (const imp of f.imports) {
-                if (imp.imported !== 'default') continue;
-                if (host.index.resolveModule(f, imp.specifier).some((m) => m.uri === sym.uri)) {
-                  const text = await host.textAt(f.uri);
-                  if (text) pushRef(f.uri, text.src, buildLineStarts(text.src), imp.start);
-                }
-              }
-            }
-          }
-          if (includeDeclaration) {
-            const text = await host.textAt(sym.uri);
-            if (text) pushRef(sym.uri, text.src, buildLineStarts(text.src), sym.nameStart);
-          }
-        } else {
-          const candidateUris = host.candidateUris(sym.name);
-          for (let i = 0; i < candidateUris.length; i += 32) {
-            const batch = await Promise.all(
-              candidateUris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
-            );
-            for (const { uri: u, doc: candidate } of batch) {
-              if (!candidate) continue;
-              const matches = host.service.referencesInDoc(candidate, sym.name);
-              if (matches.length === 0) continue;
-              const starts = buildLineStarts(candidate.src);
-              for (const r of matches) {
-                if (!includeDeclaration && u === sym.uri && r.start === sym.nameStart && r.end === sym.nameEnd) {
-                  continue;
-                }
-                pushRef(u, candidate.src, starts, r.start);
-              }
-            }
-          }
-        }
-
-        if (controllerId) {
-          const templateRefs = sym.kind === 'class'
-            ? host.stimulusControllerRefs(controllerId)
-            : sym.kind === 'method'
-              ? host.stimulusActionRefs(controllerId, sym.name)
-              : sym.kind === 'property' && sym.name === 'targets'
-                ? host.stimulusTargetRefs(controllerId)
-                : [];
-          for (const tr of templateRefs) {
-            const text = await host.textAt(tr.uri);
-            if (text) pushRef(tr.uri, text.src, buildLineStarts(text.src), tr.start);
-          }
-        }
+        const res = await collectReferences(host, target, {
+          includeDeclaration,
+          includeTemplates: true,
+          limit,
+          signal,
+        });
+        if (res.cancelled) return fail('Request cancelled.');
+        if (res.error) return fail(res.error);
 
         return ok({
-          symbol: sym.fqn,
-          kind: sym.kind,
-          total,
-          truncated: total > refs.length,
-          references: refs,
+          symbol: res.symbol,
+          kind: res.kind,
+          total: res.total,
+          truncated: res.truncated,
+          references: res.references.map(({ file, line, column, preview }) => ({ file, line, column, preview })),
         });
       },
     },
@@ -1140,7 +1252,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('Diagnostics'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
         const severityFilter = typeof args.severity === 'string' ? args.severity as ProblemSeverity : undefined;
@@ -1184,6 +1296,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         };
 
         for (let i = 0; i < uris.length; i += 32) {
+          if (signal.aborted) return fail('Request cancelled.');
           const batch = await Promise.all(
             uris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
           );
@@ -1241,7 +1354,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('Call Hierarchy'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const direction = typeof args.direction === 'string' ? args.direction : 'both';
         const limit = clampLimit(args.limit, 50, 200);
@@ -1256,6 +1369,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         if (direction === 'incoming' || direction === 'both') {
           const candidateUris = host.candidateUris(sym.name);
           for (let i = 0; i < candidateUris.length && incoming.length < limit; i += 32) {
+            if (signal.aborted) return fail('Request cancelled.');
             const batch = await Promise.all(
               candidateUris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
             );
@@ -1369,8 +1483,17 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           return out;
         };
 
+        const directSupertypes = (s: Sym): Sym[] => {
+          const out: Sym[] = [];
+          for (const baseName of s.bases ?? []) {
+            const base = host.index.findType(baseName);
+            if (base) out.push(base);
+          }
+          return out;
+        };
+
         const supertypes = (direction === 'supertypes' || direction === 'both')
-          ? await walkHierarchy((s) => host.service.supertypesOf(s))
+          ? await walkHierarchy(directSupertypes)
           : [];
         const subtypes = (direction === 'subtypes' || direction === 'both')
           ? await walkHierarchy((s) => host.index.subtypesOf(s))
@@ -1472,7 +1595,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('List Tests'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
         const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined;
@@ -1513,6 +1636,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         let total = 0;
 
         for (let i = 0; i < testUris.length; i += 32) {
+          if (signal.aborted) return fail('Request cancelled.');
           const batch = await Promise.all(
             testUris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
           );
@@ -1541,6 +1665,91 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           total,
           truncated: total > results.length,
           tests: results,
+        });
+      },
+    },
+
+    {
+      name: 'openjs_rename_preview',
+      title: 'Rename Preview',
+      description: 'Dry-run a symbol rename across the workspace without modifying any files. Validates the new identifier, lists all edit locations, and reports potential name collisions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
+          line: { type: 'integer', minimum: 1, description: '1-based line number.' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
+          symbol: { type: 'string', description: 'Symbol name or FQN when not querying by position.' },
+          newName: { type: 'string', description: 'Proposed new identifier name.' },
+          limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum edit locations to return (default 200, max 500).' },
+        },
+        required: ['newName'],
+        additionalProperties: false,
+      },
+      annotations: readOnlyAnnotations('Rename Preview'),
+      async invoke(args, signal) {
+        await host.ready();
+        const newName = typeof args.newName === 'string' ? args.newName.trim() : '';
+        if (!newName || !VALID_IDENT_RE.test(newName) || RESERVED_WORDS.has(newName)) {
+          return fail(`Invalid JavaScript/TypeScript identifier: ${newName || '(empty)'}`);
+        }
+        const limit = clampLimit(args.limit, 200, 500);
+        const target = await resolveTargetSym(host, args);
+        if (target.error) return fail(target.error);
+
+        if (target.sym) {
+          if (host.isStub(target.sym.uri)) {
+            return fail(`Cannot rename built-in or external declaration: ${target.sym.fqn}`);
+          }
+          if (target.sym.name === 'default') {
+            return fail('Cannot rename an anonymous default export.');
+          }
+        }
+
+        const oldName = target.localName ?? target.sym?.name ?? '';
+        if (oldName === newName) {
+          return fail(`Symbol is already named "${newName}".`);
+        }
+
+        const res = await collectReferences(host, target, {
+          includeDeclaration: true,
+          includeTemplates: false,
+          limit,
+          signal,
+        });
+        if (res.cancelled) return fail('Request cancelled.');
+        if (res.error) return fail(res.error);
+
+        const warnings: string[] = [];
+        if (target.localName && target.doc && target.offset !== undefined) {
+          const locals = host.service.localsAt(target.doc, target.offset);
+          if (locals.some((l) => l.name === newName)) {
+            warnings.push(`Local binding "${newName}" already exists in scope.`);
+          }
+        } else if (target.sym) {
+          const ownerFile = host.index.files.get(target.sym.uri);
+          if (ownerFile) {
+            if (target.sym.container) {
+              const parent = ownerFile.symbols.find((s) => s.fqn === target.sym!.container);
+              if (parent?.members?.some((m) => m.name === newName)) {
+                warnings.push(`Member "${newName}" already exists on "${parent.name}".`);
+              }
+            } else if (ownerFile.symbols.some((s) => s.name === newName)) {
+              warnings.push(`Symbol "${newName}" is already declared in ${host.displayPath(target.sym.uri)}.`);
+            }
+          }
+        }
+
+        const files = new Set(res.references.map((r) => r.file));
+        return ok({
+          oldName,
+          newName,
+          kind: res.kind,
+          fileCount: files.size,
+          totalEdits: res.total,
+          truncated: res.truncated,
+          warnings,
+          edits: res.references,
         });
       },
     },

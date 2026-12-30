@@ -259,14 +259,14 @@ describe('McpServer & OpenJS MCP tools', () => {
     expect(afterDel.status).toBe(404);
   });
 
-  it('lists all 10 read-only tools with annotations and executes each end-to-end', async () => {
+  it('lists all 11 read-only tools with annotations and executes each end-to-end', async () => {
     const { rpc } = await startFixtureServer('ES2022');
     const init = await rpc('initialize', { protocolVersion: '2025-06-18' });
     const sessionId = String(init.headers['mcp-session-id']);
 
     const list = await rpc('tools/list', {}, sessionId);
     const tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> = list.json.result.tools;
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(11);
     for (const t of tools) {
       expect(t.annotations.readOnlyHint).toBe(true);
       expect(t.annotations.destructiveHint).toBe(false);
@@ -343,5 +343,85 @@ describe('McpServer & OpenJS MCP tools', () => {
     const allTests = await callTool('openjs_list_tests');
     expect(allTests.testFiles).toBe(1);
     expect(allTests.total).toBe(2);
+
+    // 11. rename_preview (valid rename + collision warning)
+    const rename = await callTool('openjs_rename_preview', { symbol: 'LoudGreeter', newName: 'ShoutingGreeter' });
+    expect(rename.oldName).toBe('LoudGreeter');
+    expect(rename.newName).toBe('ShoutingGreeter');
+    expect(rename.totalEdits).toBeGreaterThanOrEqual(2);
+    expect(rename.warnings).toEqual([]);
+
+    const renameCollision = await callTool('openjs_rename_preview', { symbol: 'LoudGreeter', newName: 'run' });
+    expect(renameCollision.warnings.length).toBeGreaterThan(0);
+
+    // Invalid identifier rejected cleanly as tool error
+    const badRename = await rpc('tools/call', {
+      name: 'openjs_rename_preview',
+      arguments: { symbol: 'LoudGreeter', newName: 'class' },
+    }, sessionId);
+    expect(badRename.json.result.isError).toBe(true);
+  });
+
+  it('hardens batch size, protocol version structuredContent, line snapping, hierarchy depth, and cancellation', async () => {
+    const { server, rpc } = await startFixtureServer('ES2022');
+
+    // Batch cap (> 32 messages rejected with 400)
+    const oversizedBatch = Array.from({ length: 33 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' }));
+    const batchRes = await httpRequest(
+      server.port,
+      'POST',
+      MCP_ENDPOINT_PATH,
+      {
+        Host: `127.0.0.1:${server.port}`,
+        Authorization: `Bearer ${server.token}`,
+        'Content-Type': 'application/json',
+      },
+      JSON.stringify(oversizedBatch),
+    );
+    expect(batchRes.status).toBe(400);
+
+    // Older protocol (2025-03-26) omits structuredContent while keeping content[0].text
+    const oldInit = await rpc('initialize', { protocolVersion: '2025-03-26' });
+    const oldSession = String(oldInit.headers['mcp-session-id']);
+    const oldCall = await rpc('tools/call', { name: 'openjs_workspace_summary', arguments: {} }, oldSession);
+    expect(oldCall.json.result.content[0].type).toBe('text');
+    expect(oldCall.json.result.structuredContent).toBeUndefined();
+
+    // Latest protocol (2025-11-25) includes structuredContent
+    const newInit = await rpc('initialize', { protocolVersion: '2025-11-25' });
+    const newSession = String(newInit.headers['mcp-session-id']);
+
+    // Omitted column snaps to declaration on that line (`export function run(...)` on line 11)
+    const snappedInfo = await rpc('tools/call', {
+      name: 'openjs_symbol_info',
+      arguments: { file: 'src/app.ts', line: 11 },
+    }, newSession);
+    expect(snappedInfo.json.result.isError).toBeUndefined();
+    expect(snappedInfo.json.result.structuredContent.signature).toContain('run');
+
+    // Type hierarchy supertypes report accurate hop depths (LoudGreeter -> BaseGreeter (1) -> Greeter (2))
+    const depth1 = await rpc('tools/call', {
+      name: 'openjs_type_hierarchy',
+      arguments: { symbol: 'LoudGreeter', direction: 'supertypes', depth: 1 },
+    }, newSession);
+    expect(depth1.json.result.structuredContent.supertypes).toHaveLength(1);
+    expect(depth1.json.result.structuredContent.supertypes[0]).toMatchObject({ name: 'BaseGreeter', depth: 1 });
+
+    const depth2 = await rpc('tools/call', {
+      name: 'openjs_type_hierarchy',
+      arguments: { symbol: 'LoudGreeter', direction: 'supertypes', depth: 2 },
+    }, newSession);
+    expect(depth2.json.result.structuredContent.supertypes).toHaveLength(2);
+    expect(depth2.json.result.structuredContent.supertypes[1]).toMatchObject({ name: 'Greeter', depth: 2 });
+
+    // Pre-aborted AbortSignal short-circuits multi-file scans immediately
+    const host = createFixtureHost(sampleFiles, { target: 'ES2022' });
+    const tools = buildOpenJsTools(host);
+    const diagTool = tools.find((t) => t.name === 'openjs_diagnostics')!;
+    const ac = new AbortController();
+    ac.abort();
+    const cancelled = await diagTool.invoke({}, ac.signal);
+    expect(cancelled.isError).toBe(true);
+    expect(cancelled.text).toContain('cancelled');
   });
 });

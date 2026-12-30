@@ -5,13 +5,15 @@
  * Feature-detected at runtime so OpenJS continues to work cleanly on VS Code
  * 1.95 to 1.100 where `McpHttpServerDefinition` is absent.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { buildOpenJsTools, McpServer, type McpToolHost } from './core/mcp';
-import type { Workspace } from './workspace';
+import { isJsTsDocument, type Workspace } from './workspace';
 
 export const OPENJS_MCP_PROVIDER_ID = 'openjs.mcp';
+const JS_TS_RE = /\.[cm]?[jt]sx?$/i;
+const IS_WIN = process.platform === 'win32';
 
 interface McpHttpServerDefinitionCtor {
   new (
@@ -38,8 +40,20 @@ interface VscodeMcpRuntime {
   };
 }
 
+function canonicalPath(fsPath: string): string {
+  try {
+    return realpathSync(fsPath);
+  } catch {
+    return resolve(fsPath);
+  }
+}
+
 function isWithinFolder(folderFsPath: string, candidateFsPath: string): boolean {
-  const rel = relative(folderFsPath, candidateFsPath);
+  const base = canonicalPath(folderFsPath);
+  const target = canonicalPath(candidateFsPath);
+  const rel = IS_WIN
+    ? relative(base.toLowerCase(), target.toLowerCase())
+    : relative(base, target);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
@@ -65,10 +79,11 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
         return trimmed;
       }
       const normInput = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
+      const normLower = IS_WIN ? normInput.toLowerCase() : normInput;
       for (const [uri, info] of workspace.index.files) {
-        if (!workspace.isStub(uri) && info.relPath === normInput) {
-          return uri;
-        }
+        if (workspace.isStub(uri)) continue;
+        const rel = IS_WIN ? info.relPath.toLowerCase() : info.relPath;
+        if (rel === normLower) return uri;
       }
 
       const folders = vscode.workspace.workspaceFolders ?? [];
@@ -98,9 +113,12 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
       if (!insideWorkspace) return undefined;
 
       const uri = vscode.Uri.file(candidateFsPath);
-      if (workspace.index.files.has(uri.toString())) return uri.toString();
-      if (vscode.workspace.textDocuments.some((d) => d.uri.toString() === uri.toString())) return uri.toString();
-      return existsSync(candidateFsPath) ? uri.toString() : undefined;
+      const key = uri.toString();
+      if (workspace.index.files.has(key) && !workspace.isStub(key)) return key;
+      const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+      if (openDoc && isJsTsDocument(openDoc)) return key;
+      if (!JS_TS_RE.test(candidateFsPath) || workspace.isExcluded(uri)) return undefined;
+      return existsSync(candidateFsPath) ? key : undefined;
     },
     displayPath(uri: string): string {
       const info = workspace.index.files.get(uri);
