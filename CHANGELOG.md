@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- **Built-in MCP Server**: Added a zero-dependency in-process loopback Streamable HTTP MCP server (`127.0.0.1`, MCP `2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05`) registered via VS Code's native `mcpServerDefinitionProviders` API (`openjs.mcp`, VS Code 1.101+, feature-detected for 1.95+ compatibility) with per-session bearer-token auth, strict `Host` and `Origin` validation, `Mcp-Session-Id` / `MCP-Protocol-Version` handling, MCP tool annotations (`readOnlyHint: true`), `instructions`, `structuredContent`, and an `openjs.mcp.enabled` toggle in VS Code Settings and the OpenJS Settings page.
+- **11 Read-Only Code Intelligence Tools**: Exposes live workspace-indexed queries (including unsaved editor buffers and multi-root workspaces, strictly bounded to workspace JS/TS files with symlink escape and `.env*` content protection): `openjs_workspace_summary`, `openjs_find_symbols` (fuzzy search with `includeStubs` and file outline), `openjs_symbol_info` (signatures, inferred types, JSDoc, and disambiguation hints), `openjs_find_definition` (definitions, type definitions, implementations, overrides, and module specifiers), `openjs_find_references` (Bloom-filtered cross-file references including default exports and Stimulus templates), `openjs_diagnostics` (matching VS Code's Problems exclude, severity override, and target settings), `openjs_call_hierarchy`, `openjs_type_hierarchy`, `openjs_module_graph` (including barrel re-exports), `openjs_list_tests`, and dry-run `openjs_rename_preview`.
+
 ## 1.3.7
 
 - **Index Count Clarity**: Separated bundled ES/DOM/Node `.d.ts` stub counts from workspace file and symbol counts in the Launchpad `Index` row, Status Bar tooltip, and `OpenJS Index` Language Status item (`0 files, 0 symbols` when no folder is open, with built-in stubs shown separately in the tooltip and detail).

@@ -166,8 +166,10 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
         }
       }
 
-      if (!candidateFsPath || isSensitiveEnvPath(candidateFsPath)) return undefined;
-      const insideWorkspace = folders.some((f) => isWithinFolder(f.uri.fsPath, candidateFsPath!));
+      if (!candidateFsPath) return undefined;
+      const canonicalCandidate = canonicalPath(candidateFsPath);
+      if (isSensitiveEnvPath(candidateFsPath) || isSensitiveEnvPath(canonicalCandidate)) return undefined;
+      const insideWorkspace = folders.some((f) => isWithinFolder(f.uri.fsPath, canonicalCandidate));
       if (!insideWorkspace) return undefined;
 
       const uri = vscode.Uri.file(candidateFsPath);
@@ -175,7 +177,7 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
       if (workspace.index.files.has(key) && !workspace.isStub(key)) return key;
       const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
       if (openDoc && isJsTsDocument(openDoc)) return key;
-      if (!JS_TS_RE.test(candidateFsPath) || workspace.isExcluded(uri)) return undefined;
+      if (!JS_TS_RE.test(candidateFsPath) || !JS_TS_RE.test(canonicalCandidate) || workspace.isExcluded(uri)) return undefined;
       return existsSync(candidateFsPath) ? key : undefined;
     },
     displayPath,
@@ -210,6 +212,11 @@ function isMcpEnabled(): boolean {
   return vscode.workspace.getConfiguration('openjs.mcp').get<boolean>('enabled', true);
 }
 
+export interface McpRegistration {
+  disposables: vscode.Disposable[];
+  endpoint(): Promise<{ url: string; token: string } | undefined>;
+}
+
 /**
  * Registers the `openjs.mcp` MCP server definition provider when supported by
  * the host VS Code version. The loopback server starts lazily on first
@@ -219,7 +226,7 @@ export function registerMcp(
   workspace: Workspace,
   version: string,
   log: vscode.LogOutputChannel,
-): vscode.Disposable[] {
+): McpRegistration {
   const runtime = vscode as unknown as VscodeMcpRuntime;
   const register = runtime.lm?.registerMcpServerDefinitionProvider;
   let McpHttpServerDefinition: McpHttpServerDefinitionCtor | undefined;
@@ -229,7 +236,7 @@ export function registerMcp(
     McpHttpServerDefinition = undefined;
   }
   if (typeof register !== 'function' || typeof McpHttpServerDefinition !== 'function') {
-    return [];
+    return { disposables: [], endpoint: async () => undefined };
   }
 
   const tools = buildOpenJsTools(createWorkspaceHost(workspace));
@@ -299,13 +306,20 @@ export function registerMcp(
     }
   });
 
-  return [
-    changed,
-    configDisposable,
-    providerDisposable,
-    new vscode.Disposable(() => {
-      disposed = true;
-      stopServer();
-    }),
-  ];
+  return {
+    disposables: [
+      changed,
+      configDisposable,
+      providerDisposable,
+      new vscode.Disposable(() => {
+        disposed = true;
+        stopServer();
+      }),
+    ],
+    async endpoint(): Promise<{ url: string; token: string } | undefined> {
+      if (disposed || !isMcpEnabled()) return undefined;
+      const server = await ensureServer();
+      return { url: server.url, token: server.token };
+    },
+  };
 }

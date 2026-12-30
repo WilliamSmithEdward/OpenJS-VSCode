@@ -424,6 +424,8 @@ export class McpServer {
       res.removeListener('close', onClose);
     }
 
+    if (res.writableEnded || res.destroyed) return;
+
     if (createdSessionId) {
       res.setHeader('Mcp-Session-Id', createdSessionId);
     } else if (incomingSessionId) {

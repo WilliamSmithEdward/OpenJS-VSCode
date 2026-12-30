@@ -1,4 +1,5 @@
 import * as assert from 'node:assert';
+import * as http from 'node:http';
 import * as vscode from 'vscode';
 import type { OpenJsApi } from '../extension';
 
@@ -134,5 +135,99 @@ suite('OpenJS Integration Suite', () => {
     const touchedFiles = renameEdit.entries().map(([u]) => u.path);
     assert.ok(touchedFiles.some((p) => p.endsWith('/models.ts')), 'Expected rename to touch models.ts');
     assert.ok(touchedFiles.some((p) => p.endsWith('/app.ts')), 'Expected rename to touch app.ts');
+  });
+
+  test('exposes loopback MCP server and serves live workspace queries in real VS Code', async () => {
+    const endpoint = await api.mcpEndpoint();
+    assert.ok(endpoint, 'Expected loopback MCP server endpoint in VS Code >= 1.101');
+    const url = new URL(endpoint.url);
+
+    const request = (
+      method: string,
+      headers: Record<string, string>,
+      body?: string,
+    ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: url.hostname,
+            port: Number(url.port),
+            path: url.pathname,
+            method,
+            headers: {
+              Host: url.host,
+              Authorization: `Bearer ${endpoint.token}`,
+              ...headers,
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+          },
+        );
+        req.on('error', reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+
+    // Initialize MCP session
+    const init = await request(
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }),
+    );
+    assert.strictEqual(init.status, 200);
+    const sessionId = String(init.headers['mcp-session-id'] ?? '');
+    assert.ok(sessionId.length > 0, 'Expected Mcp-Session-Id header');
+    const initBody = JSON.parse(init.body);
+    assert.strictEqual(initBody.result.serverInfo.name, 'openjs');
+
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await request(
+        'POST',
+        { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }),
+      );
+      assert.strictEqual(res.status, 200);
+      return JSON.parse(res.body).result;
+    };
+
+    // List tools
+    const listRes = await request(
+      'POST',
+      { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    );
+    assert.strictEqual(listRes.status, 200);
+    const toolList = JSON.parse(listRes.body).result.tools;
+    assert.strictEqual(toolList.length, 11, 'Expected 11 OpenJS MCP tools');
+
+    // Workspace summary
+    const summary = await callTool('openjs_workspace_summary');
+    assert.ok(summary.structuredContent.counts.files >= 4, 'Expected live workspace files in summary');
+
+    // Definition lookup on GreeterService in src/app.ts
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(folder);
+    const appDoc = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(folder.uri, 'src', 'app.ts'));
+    const svcPos = appDoc.positionAt(appDoc.getText().indexOf('new GreeterService') + 5);
+    const def = await callTool('openjs_find_definition', {
+      file: 'src/app.ts',
+      line: svcPos.line + 1,
+      column: svcPos.character + 1,
+    });
+    assert.ok(
+      def.structuredContent.definitions.some((d: { file: string }) => d.file.endsWith('models.ts')),
+      `Expected GreeterService definition in models.ts, got ${JSON.stringify(def.structuredContent.definitions)}`,
+    );
+
+    // Path traversal outside workspace is rejected
+    const escape = await callTool('openjs_diagnostics', { file: '../../package.json' });
+    assert.strictEqual(escape.isError, true, 'Expected path traversal outside workspace to be rejected');
+
+    // Tear down session cleanly
+    const del = await request('DELETE', { 'Mcp-Session-Id': sessionId });
+    assert.strictEqual(del.status, 204);
   });
 });
