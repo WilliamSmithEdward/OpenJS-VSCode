@@ -1,5 +1,6 @@
 {
   "$(play) Run {0}": "$(play) Run {0}",
+  "+{0} built-in stubs, {1} symbols": "+{0} built-in stubs, {1} symbols",
   "1 implementation": "1 implementation",
   "1 reference": "1 reference",
   "Analyse Workspace": "Analyse Workspace",
@@ -124,5 +125,6 @@
   "{0} files, {1} symbols": "{0} files, {1} symbols",
   "{0} implementations": "{0} implementations",
   "{0} reference(s) in workspace": "{0} reference(s) in workspace",
-  "{0} references": "{0} references"
+  "{0} references": "{0} references",
+  "{0} workspace files, {1} symbols (+{2} built-in stubs, {3} symbols)": "{0} workspace files, {1} symbols (+{2} built-in stubs, {3} symbols)"
 }
