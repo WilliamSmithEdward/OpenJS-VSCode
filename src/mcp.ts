@@ -8,7 +8,8 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
-import { buildOpenJsTools, McpServer, type McpToolHost } from './core/mcp';
+import { globToRegExp, matchesAny } from './core/glob';
+import { buildOpenJsTools, McpServer, type McpDiagnosticConfig, type McpToolHost } from './core/mcp';
 import { isJsTsDocument, type Workspace } from './workspace';
 
 export const OPENJS_MCP_PROVIDER_ID = 'openjs.mcp';
@@ -63,6 +64,39 @@ function isSensitiveEnvPath(fsPath: string): boolean {
 }
 
 function createWorkspaceHost(workspace: Workspace): McpToolHost {
+  const diagExcludeCache = new Map<string, RegExp[]>();
+  const compiledDiagExcludes = (globs: string[]): RegExp[] => {
+    const key = globs.join('\n');
+    let compiled = diagExcludeCache.get(key);
+    if (!compiled) {
+      if (diagExcludeCache.size > 32) diagExcludeCache.clear();
+      compiled = globs.map(globToRegExp);
+      diagExcludeCache.set(key, compiled);
+    }
+    return compiled;
+  };
+
+  const displayPath = (uri: string): string => {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    if (folders.length > 1 && !workspace.isStub(uri)) {
+      try {
+        const parsed = vscode.Uri.parse(uri);
+        if (vscode.workspace.getWorkspaceFolder(parsed)) {
+          return vscode.workspace.asRelativePath(parsed, true).replace(/\\/g, '/');
+        }
+      } catch {
+        // fall through
+      }
+    }
+    const info = workspace.index.files.get(uri);
+    if (info?.relPath) return info.relPath;
+    try {
+      return workspace.relPathFor(vscode.Uri.parse(uri));
+    } catch {
+      return uri;
+    }
+  };
+
   return {
     index: workspace.index,
     service: workspace.service,
@@ -74,17 +108,24 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
       const trimmed = filePath.trim();
       if (!trimmed) return undefined;
 
-      // Direct match against indexed workspace files (supports exact URI or relative path).
+      // Direct match against indexed workspace files (supports exact URI, folder-prefixed path, or relPath).
       if (workspace.index.files.has(trimmed) && !workspace.isStub(trimmed)) {
         return trimmed;
       }
       const normInput = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
       const normLower = IS_WIN ? normInput.toLowerCase() : normInput;
+      let fallbackRelMatch: string | undefined;
       for (const [uri, info] of workspace.index.files) {
         if (workspace.isStub(uri)) continue;
-        const rel = IS_WIN ? info.relPath.toLowerCase() : info.relPath;
-        if (rel === normLower) return uri;
+        const shown = displayPath(uri);
+        const shownCmp = IS_WIN ? shown.toLowerCase() : shown;
+        if (shownCmp === normLower) return uri;
+        if (!fallbackRelMatch) {
+          const relCmp = IS_WIN ? info.relPath.toLowerCase() : info.relPath;
+          if (relCmp === normLower) fallbackRelMatch = uri;
+        }
       }
+      if (fallbackRelMatch) return fallbackRelMatch;
 
       const folders = vscode.workspace.workspaceFolders ?? [];
       if (folders.length === 0) return undefined;
@@ -99,11 +140,28 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
       } else if (isAbsolute(trimmed)) {
         candidateFsPath = resolve(trimmed);
       } else {
-        for (const folder of folders) {
-          const joined = resolve(folder.uri.fsPath, trimmed);
-          if (isWithinFolder(folder.uri.fsPath, joined) && !isSensitiveEnvPath(joined) && existsSync(joined)) {
-            candidateFsPath = joined;
-            break;
+        // Support `<folderName>/<relPath>` in multi-root workspaces before falling back to each folder root.
+        if (folders.length > 1) {
+          const slash = normInput.indexOf('/');
+          if (slash > 0) {
+            const prefix = normInput.slice(0, slash);
+            const rest = normInput.slice(slash + 1);
+            const owner = folders.find((f) => (IS_WIN ? f.name.toLowerCase() === prefix.toLowerCase() : f.name === prefix));
+            if (owner) {
+              const joined = resolve(owner.uri.fsPath, rest);
+              if (isWithinFolder(owner.uri.fsPath, joined) && !isSensitiveEnvPath(joined) && existsSync(joined)) {
+                candidateFsPath = joined;
+              }
+            }
+          }
+        }
+        if (!candidateFsPath) {
+          for (const folder of folders) {
+            const joined = resolve(folder.uri.fsPath, trimmed);
+            if (isWithinFolder(folder.uri.fsPath, joined) && !isSensitiveEnvPath(joined) && existsSync(joined)) {
+              candidateFsPath = joined;
+              break;
+            }
           }
         }
       }
@@ -120,21 +178,26 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
       if (!JS_TS_RE.test(candidateFsPath) || workspace.isExcluded(uri)) return undefined;
       return existsSync(candidateFsPath) ? key : undefined;
     },
-    displayPath(uri: string): string {
-      const info = workspace.index.files.get(uri);
-      if (info?.relPath) return info.relPath;
-      try {
-        return workspace.relPathFor(vscode.Uri.parse(uri));
-      } catch {
-        return uri;
-      }
-    },
+    displayPath,
     docAt: (uri) => workspace.docAt(uri),
     textAt: (uri) => workspace.textAt(uri),
     candidateUris: (word) => workspace.candidateUris(word),
-    targetVersion(): string | undefined {
-      const configured = vscode.workspace.getConfiguration('openjs.js').get<string>('target', '').trim();
+    targetVersion(uri?: string): string | undefined {
+      const scope = uri ? vscode.Uri.parse(uri) : undefined;
+      const configured = vscode.workspace.getConfiguration('openjs.js', scope).get<string>('target', '').trim();
       return configured || undefined;
+    },
+    diagnosticConfig(uri: string): McpDiagnosticConfig {
+      const parsed = vscode.Uri.parse(uri);
+      const cfg = vscode.workspace.getConfiguration('openjs.diagnostics', parsed);
+      const enabled = cfg.get<boolean>('enable', true);
+      const exclude = compiledDiagExcludes(cfg.get<string[]>('exclude', []));
+      const rel = vscode.workspace.asRelativePath(parsed, false);
+      const excluded = matchesAny(rel, exclude);
+      const problems = cfg.get<boolean>('problems', true);
+      const severity = cfg.get<Record<string, string>>('severity', {});
+      const target = vscode.workspace.getConfiguration('openjs.js', parsed).get<string>('target', '').trim() || undefined;
+      return { enabled, excluded, problems, severity, target };
     },
     stimulusControllerRefs: (controller) => workspace.stimulusControllerRefs(controller),
     stimulusActionRefs: (controller, method) => workspace.stimulusActionRefs(controller, method),
@@ -173,9 +236,11 @@ export function registerMcp(
   const changed = new vscode.EventEmitter<void>();
   let serverPromise: Promise<McpServer> | undefined;
   let liveServer: McpServer | undefined;
+  let serverGen = 0;
   let disposed = false;
 
   const stopServer = (): void => {
+    serverGen++;
     liveServer?.dispose();
     liveServer = undefined;
     serverPromise = undefined;
@@ -184,12 +249,13 @@ export function registerMcp(
   const ensureServer = async (): Promise<McpServer> => {
     if (liveServer) return liveServer;
     if (!serverPromise) {
+      const gen = serverGen;
       serverPromise = McpServer.start({
         tools,
         version,
         log: (line) => log.info(line),
       }).then((started) => {
-        if (disposed || !isMcpEnabled()) {
+        if (disposed || gen !== serverGen || !isMcpEnabled()) {
           started.dispose();
           throw new Error('OpenJS MCP server stopped during startup');
         }
@@ -197,7 +263,7 @@ export function registerMcp(
         log.info(`OpenJS MCP server listening on 127.0.0.1:${started.port}`);
         return started;
       }).catch((err) => {
-        serverPromise = undefined;
+        if (gen === serverGen) serverPromise = undefined;
         throw err;
       });
     }

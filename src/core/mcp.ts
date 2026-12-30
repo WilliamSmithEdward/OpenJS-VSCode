@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { check as runChecks, type ProblemSeverity } from './checks';
 import { compileErrors } from './compile';
 import type { Index } from './index';
-import type { Doc, Service } from './service';
+import { fuzzyMatch, type Doc, type Service } from './service';
 import { stimulusIdentifier } from './stimulus';
 import type { Sym, SymKind } from './symbols';
 import { companionPaths, discoverTests, isTestFilePath } from './testrunner';
@@ -36,6 +36,7 @@ const MAX_SESSIONS = 128;
 const MAX_BATCH_SIZE = 32;
 
 const STRUCTURED_CONTENT_VERSIONS = new Set<string>(['2025-11-25', '2025-06-18']);
+const VALID_SEVERITIES = new Set<ProblemSeverity>(['error', 'warning', 'information', 'hint']);
 const VALID_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 const RESERVED_WORDS = new Set([
   'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
@@ -81,6 +82,14 @@ export interface McpServerOptions {
   log?: (line: string) => void;
 }
 
+export interface McpDiagnosticConfig {
+  enabled: boolean;
+  excluded: boolean;
+  problems: boolean;
+  severity: Record<string, string>;
+  target?: string;
+}
+
 /** Adapter supplied by VS Code (or unit tests) to back the OpenJS MCP tools. */
 export interface McpToolHost {
   readonly index: Index;
@@ -96,7 +105,8 @@ export interface McpToolHost {
   docAt(uri: string): Promise<Doc | undefined>;
   textAt(uri: string): Promise<{ src: string } | undefined>;
   candidateUris(word: string): string[];
-  targetVersion(): string | undefined;
+  targetVersion(uri?: string): string | undefined;
+  diagnosticConfig?(uri: string): McpDiagnosticConfig;
   stimulusControllerRefs(controller: string): { uri: string; start: number; end: number }[];
   stimulusActionRefs(controller: string, method: string): { uri: string; start: number; end: number }[];
   stimulusTargetRefs(controller: string, targetName?: string): { uri: string; start: number; end: number }[];
@@ -372,7 +382,20 @@ export class McpServer {
     const incomingSessionId = typeof req.headers['mcp-session-id'] === 'string'
       ? req.headers['mcp-session-id']
       : undefined;
+    const headerProtocolVersion = typeof req.headers['mcp-protocol-version'] === 'string'
+      ? req.headers['mcp-protocol-version'].trim()
+      : undefined;
     const isInitialize = messages.some((m) => m && typeof m === 'object' && m.method === 'initialize');
+    if (
+      headerProtocolVersion
+      && !isInitialize
+      && !(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(headerProtocolVersion)
+    ) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(rpcError(null, -32600, `Unsupported MCP-Protocol-Version: ${headerProtocolVersion}`)));
+      return;
+    }
     if (incomingSessionId && !isInitialize && !this.sessions.has(incomingSessionId)) {
       res.statusCode = 404;
       res.setHeader('Content-Type', 'application/json');
@@ -387,7 +410,8 @@ export class McpServer {
     res.once('close', onClose);
 
     let createdSessionId: string | undefined;
-    let negotiatedVersion: string | undefined = incomingSessionId ? this.sessions.get(incomingSessionId) : undefined;
+    let negotiatedVersion: string | undefined = (incomingSessionId ? this.sessions.get(incomingSessionId) : undefined)
+      ?? headerProtocolVersion;
     const responses: JsonRpcResponse[] = [];
     try {
       for (const msg of messages) {
@@ -666,7 +690,17 @@ function findSymbolsByName(host: McpToolHost, query: string): Sym[] {
 async function resolveTargetSym(
   host: McpToolHost,
   args: Record<string, unknown>,
-): Promise<{ sym?: Sym; doc?: Doc; offset?: number; localName?: string; localScope?: import('./ast').Node; localStart?: number; localEnd?: number; error?: string }> {
+): Promise<{
+  sym?: Sym;
+  otherMatches?: Sym[];
+  doc?: Doc;
+  offset?: number;
+  localName?: string;
+  localScope?: import('./ast').Node;
+  localStart?: number;
+  localEnd?: number;
+  error?: string;
+}> {
   const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
   const line = typeof args.line === 'number' && Number.isFinite(args.line) ? args.line : undefined;
   const explicitColumn = typeof args.column === 'number' && Number.isFinite(args.column) ? args.column : undefined;
@@ -698,10 +732,22 @@ async function resolveTargetSym(
     if (matches.length === 0) return { error: `Symbol not found: ${symbol}` };
     const sym = matches[0];
     const doc = await host.docAt(sym.uri);
-    return { sym, doc };
+    return { sym, otherMatches: matches.length > 1 ? matches.slice(1, 11) : undefined, doc };
   }
 
   return { error: 'Provide either { file, line, column? } or { symbol }.' };
+}
+
+async function formatOtherMatches(
+  host: McpToolHost,
+  otherMatches: readonly Sym[] | undefined,
+  cache = new Map<string, readonly number[]>(),
+): Promise<Array<{ fqn: string; kind: string; file: string; line: number }> | undefined> {
+  if (!otherMatches || otherMatches.length === 0) return undefined;
+  return Promise.all(otherMatches.map(async (s) => {
+    const loc = await symLocation(host, s, cache);
+    return { fqn: s.fqn, kind: s.kind, file: loc.file, line: loc.line };
+  }));
 }
 
 interface RefEntry {
@@ -719,6 +765,7 @@ async function collectReferences(
 ): Promise<{
   symbol: string;
   kind: string;
+  fileCount: number;
   total: number;
   truncated: boolean;
   references: RefEntry[];
@@ -727,6 +774,7 @@ async function collectReferences(
 }> {
   const { includeDeclaration, includeTemplates, limit, signal } = options;
   const refs: RefEntry[] = [];
+  const touchedFiles = new Set<string>();
   let total = 0;
 
   if (target.localName && target.doc) {
@@ -734,11 +782,13 @@ async function collectReferences(
     const all = host.service.referencesInDoc(target.doc, target.localName, target.localScope)
       .filter((r) => includeDeclaration || r.start !== target.localStart || r.end !== target.localEnd);
     total = all.length;
+    const display = host.displayPath(target.doc.uri);
+    if (total > 0) touchedFiles.add(display);
     for (const r of all.slice(0, limit)) {
       const startPos = offsetToLineCol(starts, r.start);
       const endPos = offsetToLineCol(starts, r.end);
       refs.push({
-        file: host.displayPath(target.doc.uri),
+        file: display,
         line: startPos.line,
         column: startPos.column,
         endColumn: endPos.line === startPos.line ? endPos.column : startPos.column + (r.end - r.start),
@@ -748,6 +798,7 @@ async function collectReferences(
     return {
       symbol: target.localName,
       kind: 'local',
+      fileCount: touchedFiles.size,
       total,
       truncated: total > refs.length,
       references: refs,
@@ -756,16 +807,18 @@ async function collectReferences(
 
   const sym = target.sym;
   if (!sym) {
-    return { symbol: '', kind: '', total: 0, truncated: false, references: [], error: 'Could not resolve target symbol.' };
+    return { symbol: '', kind: '', fileCount: 0, total: 0, truncated: false, references: [], error: 'Could not resolve target symbol.' };
   }
 
   const pushRef = (uri: string, src: string, starts: readonly number[], start: number, end: number): void => {
     total++;
+    const display = host.displayPath(uri);
+    touchedFiles.add(display);
     if (refs.length < limit) {
       const startPos = offsetToLineCol(starts, start);
       const endPos = offsetToLineCol(starts, end);
       refs.push({
-        file: host.displayPath(uri),
+        file: display,
         line: startPos.line,
         column: startPos.column,
         endColumn: endPos.line === startPos.line ? endPos.column : startPos.column + (end - start),
@@ -781,7 +834,7 @@ async function collectReferences(
     if (ownerInfo) {
       for (const f of host.index.files.values()) {
         if (signal.aborted) {
-          return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+          return { symbol: sym.fqn, kind: sym.kind, fileCount: touchedFiles.size, total, truncated: false, references: refs, cancelled: true };
         }
         if (f.uri === sym.uri || f.isDts) continue;
         for (const imp of f.imports) {
@@ -801,7 +854,7 @@ async function collectReferences(
     const candidateUris = host.candidateUris(sym.name);
     for (let i = 0; i < candidateUris.length; i += 32) {
       if (signal.aborted) {
-        return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+        return { symbol: sym.fqn, kind: sym.kind, fileCount: touchedFiles.size, total, truncated: false, references: refs, cancelled: true };
       }
       const batch = await Promise.all(
         candidateUris.slice(i, i + 32).map(async (u) => ({ uri: u, doc: await host.docAt(u) })),
@@ -831,7 +884,7 @@ async function collectReferences(
           : [];
     for (const tr of templateRefs) {
       if (signal.aborted) {
-        return { symbol: sym.fqn, kind: sym.kind, total, truncated: false, references: refs, cancelled: true };
+        return { symbol: sym.fqn, kind: sym.kind, fileCount: touchedFiles.size, total, truncated: false, references: refs, cancelled: true };
       }
       const text = await host.textAt(tr.uri);
       if (text) pushRef(tr.uri, text.src, buildLineStarts(text.src), tr.start, tr.end);
@@ -841,6 +894,7 @@ async function collectReferences(
   return {
     symbol: sym.fqn,
     kind: sym.kind,
+    fileCount: touchedFiles.size,
     total,
     truncated: total > refs.length,
     references: refs,
@@ -863,7 +917,7 @@ async function symLocation(
 }
 
 // ---------------------------------------------------------------------------
-// OpenJS read-only MCP tool definitions (10 tools)
+// OpenJS read-only MCP tool definitions (11 tools)
 // ---------------------------------------------------------------------------
 
 export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
@@ -919,7 +973,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('Find Symbols'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const kindFilter = typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim() as SymKind : undefined;
         const includeStubs = args.includeStubs === true;
@@ -965,15 +1019,40 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         }
 
         const query = typeof args.query === 'string' ? args.query.trim() : '';
-        const raw = host.service.workspaceSymbols(query, includeStubs ? limit * 2 : limit * 4);
-        const filtered = raw.filter((s) => {
-          if (!includeStubs && host.isStub(s.uri)) return false;
-          if (kindFilter && s.kind !== kindFilter) return false;
+        const q = query.toLowerCase();
+        const matched: Sym[] = [];
+        let total = 0;
+
+        const scanPass = (stubsOnly: boolean): boolean => {
+          for (const fileInfo of host.index.files.values()) {
+            if (signal.aborted) return false;
+            const isStubFile = host.isStub(fileInfo.uri) || fileInfo.isDts;
+            if (stubsOnly ? !isStubFile : isStubFile) continue;
+            for (const sym of fileInfo.symbols) {
+              if (!kindFilter || sym.kind === kindFilter) {
+                if (!q || fuzzyMatch(sym.name.toLowerCase(), q) || fuzzyMatch(sym.fqn.toLowerCase(), q)) {
+                  total++;
+                  if (matched.length < limit) matched.push(sym);
+                }
+              }
+              for (const m of sym.members ?? []) {
+                if (!kindFilter || m.kind === kindFilter) {
+                  if (!q || fuzzyMatch(m.name.toLowerCase(), q) || fuzzyMatch(m.fqn.toLowerCase(), q)) {
+                    total++;
+                    if (matched.length < limit) matched.push(m);
+                  }
+                }
+              }
+            }
+          }
           return true;
-        });
+        };
+
+        if (!scanPass(false)) return fail('Request cancelled.');
+        if (includeStubs && !scanPass(true)) return fail('Request cancelled.');
+
         const cache = new Map<string, readonly number[]>();
-        const slice = filtered.slice(0, limit);
-        const symbols = await Promise.all(slice.map(async (s) => {
+        const symbols = await Promise.all(matched.map(async (s) => {
           const loc = await symLocation(host, s, cache);
           return {
             name: s.name,
@@ -988,8 +1067,8 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         }));
         return ok({
           query,
-          total: filtered.length,
-          truncated: filtered.length > symbols.length,
+          total,
+          truncated: total > symbols.length,
           symbols,
         });
       },
@@ -1004,7 +1083,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         properties: {
           file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
           line: { type: 'integer', minimum: 1, description: '1-based line number.' },
-          column: { type: 'integer', minimum: 1, description: '1-based column number (default 1).' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
           symbol: { type: 'string', description: 'Symbol name or FQN when not querying by position.' },
         },
         additionalProperties: false,
@@ -1054,6 +1133,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           if (matches.length === 0) return fail(`Symbol not found: ${symbol}`);
           const primary = matches[0];
           const declaration = await symLocation(host, primary, cache);
+          const otherMatches = await formatOtherMatches(host, matches.slice(1, 11), cache);
           const members = (primary.members ?? []).slice(0, 50).map((m) => ({
             name: m.name,
             kind: m.kind,
@@ -1072,6 +1152,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
             declaration,
             memberCount: primary.members?.length ?? 0,
             members,
+            ...(otherMatches ? { otherMatches } : {}),
           });
         }
 
@@ -1088,7 +1169,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         properties: {
           file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
           line: { type: 'integer', minimum: 1, description: '1-based line number.' },
-          column: { type: 'integer', minimum: 1, description: '1-based column number (default 1).' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
           kind: {
             type: 'string',
             enum: ['all', 'definition', 'typeDefinition', 'implementation', 'override'],
@@ -1200,7 +1281,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         properties: {
           file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
           line: { type: 'integer', minimum: 1, description: '1-based line number.' },
-          column: { type: 'integer', minimum: 1, description: '1-based column number (default 1).' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
           symbol: { type: 'string', description: 'Symbol name or FQN when not querying by position.' },
           includeDeclaration: { type: 'boolean', description: 'Include the declaration site in results (default true).' },
           limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum references to return (default 100, max 500).' },
@@ -1223,13 +1304,16 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         });
         if (res.cancelled) return fail('Request cancelled.');
         if (res.error) return fail(res.error);
+        const otherMatches = await formatOtherMatches(host, target.otherMatches);
 
         return ok({
           symbol: res.symbol,
           kind: res.kind,
+          fileCount: res.fileCount,
           total: res.total,
           truncated: res.truncated,
           references: res.references.map(({ file, line, column, preview }) => ({ file, line, column, preview })),
+          ...(otherMatches ? { otherMatches } : {}),
         });
       },
     },
@@ -1237,7 +1321,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
     {
       name: 'openjs_diagnostics',
       title: 'Diagnostics',
-      description: 'Run OpenJS syntax, compile, ES target version, and conservative semantic checks on a specific file or across the indexed workspace (including unsaved editor buffers).',
+      description: 'Run OpenJS syntax, compile, ES target version, and conservative semantic checks on a specific file or across the indexed workspace (including unsaved editor buffers, respecting OpenJS diagnostic exclude and severity settings).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1257,7 +1341,6 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
         const severityFilter = typeof args.severity === 'string' ? args.severity as ProblemSeverity : undefined;
         const limit = clampLimit(args.limit, 100, 500);
-        const target = host.targetVersion() ?? host.index.tsconfig.target;
 
         let uris: string[];
         if (file) {
@@ -1278,6 +1361,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         }> = [];
         let total = 0;
         let filesChecked = 0;
+        let excludedSingleFile = false;
 
         const addDiag = (
           display: string,
@@ -1302,23 +1386,37 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           );
           for (const { uri: u, doc } of batch) {
             if (!doc || doc.info.isDts) continue;
+            const cfg = host.diagnosticConfig?.(u);
+            if (cfg && (!cfg.enabled || cfg.excluded)) {
+              if (file) excludedSingleFile = true;
+              continue;
+            }
             filesChecked++;
             const display = host.displayPath(u);
             const starts = buildLineStarts(doc.src);
             for (const err of doc.errors) {
-              addDiag(display, starts, err.start, 'error', 'syntax', err.message);
+              addDiag(display, starts, err.start, 'error', 'syntax-error', err.message);
             }
             if (doc.errors.length === 0 && !doc.tooDeep) {
               for (const err of compileErrors(doc.program)) {
-                addDiag(display, starts, err.start, 'error', 'compile', err.message);
+                addDiag(display, starts, err.start, 'error', 'compile-error', err.message);
               }
+              const target = cfg?.target ?? host.targetVersion(u) ?? host.index.tsconfig.target;
               if (target) {
                 for (const err of versionErrors(doc.program, target)) {
                   addDiag(display, starts, err.start, 'error', 'es-version', err.message);
                 }
               }
-              for (const p of runChecks(doc, host.service)) {
-                addDiag(display, starts, p.start, p.severity, p.code, p.message);
+              if (cfg?.problems !== false) {
+                const overrides = cfg?.severity ?? {};
+                for (const p of runChecks(doc, host.service)) {
+                  const override = overrides[p.code];
+                  if (override === 'off') continue;
+                  const sev = override && VALID_SEVERITIES.has(override as ProblemSeverity)
+                    ? (override as ProblemSeverity)
+                    : p.severity;
+                  addDiag(display, starts, p.start, sev, p.code, p.message);
+                }
               }
             }
           }
@@ -1326,6 +1424,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
 
         return ok({
           filesChecked,
+          ...(excludedSingleFile ? { excluded: true } : {}),
           total,
           truncated: total > diagnostics.length,
           diagnostics,
@@ -1342,7 +1441,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         properties: {
           file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
           line: { type: 'integer', minimum: 1, description: '1-based line number.' },
-          column: { type: 'integer', minimum: 1, description: '1-based column number (default 1).' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
           symbol: { type: 'string', description: 'Symbol name or FQN when not querying by position.' },
           direction: {
             type: 'string',
@@ -1413,11 +1512,13 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           }
         }
 
+        const otherMatches = await formatOtherMatches(host, target.otherMatches);
         return ok({
           symbol: sym.fqn,
           kind: sym.kind,
           incoming,
           outgoing,
+          ...(otherMatches ? { otherMatches } : {}),
         });
       },
     },
@@ -1431,7 +1532,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         properties: {
           file: { type: 'string', description: 'Workspace-relative or absolute file path.' },
           line: { type: 'integer', minimum: 1, description: '1-based line number.' },
-          column: { type: 'integer', minimum: 1, description: '1-based column number (default 1).' },
+          column: { type: 'integer', minimum: 1, description: '1-based column number (optional; snaps to declaration on the line when omitted).' },
           symbol: { type: 'string', description: 'Class or interface name/FQN when not querying by position.' },
           direction: {
             type: 'string',
@@ -1443,7 +1544,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         additionalProperties: false,
       },
       annotations: readOnlyAnnotations('Type Hierarchy'),
-      async invoke(args) {
+      async invoke(args, signal) {
         await host.ready();
         const direction = typeof args.direction === 'string' ? args.direction : 'both';
         const depth = clampLimit(args.depth, 2, 5);
@@ -1455,11 +1556,12 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         const cache = new Map<string, readonly number[]>();
         const walkHierarchy = async (
           step: (s: Sym) => readonly Sym[],
-        ): Promise<Array<{ name: string; fqn: string; kind: string; depth: number; file: string; line: number; column: number; isStub: boolean }>> => {
+        ): Promise<Array<{ name: string; fqn: string; kind: string; depth: number; file: string; line: number; column: number; isStub: boolean }> | null> => {
           const out: Array<{ name: string; fqn: string; kind: string; depth: number; file: string; line: number; column: number; isStub: boolean }> = [];
           const seen = new Set<string>([`${sym.uri}:${sym.fqn}`]);
           let frontier: Sym[] = [sym];
           for (let d = 1; d <= depth && frontier.length > 0; d++) {
+            if (signal.aborted) return null;
             const next: Sym[] = [];
             for (const cur of frontier) {
               for (const rel of step(cur)) {
@@ -1495,15 +1597,19 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         const supertypes = (direction === 'supertypes' || direction === 'both')
           ? await walkHierarchy(directSupertypes)
           : [];
+        if (supertypes === null) return fail('Request cancelled.');
         const subtypes = (direction === 'subtypes' || direction === 'both')
           ? await walkHierarchy((s) => host.index.subtypesOf(s))
           : [];
+        if (subtypes === null) return fail('Request cancelled.');
 
+        const otherMatches = await formatOtherMatches(host, target.otherMatches, cache);
         return ok({
           symbol: sym.fqn,
           kind: sym.kind,
           supertypes,
           subtypes,
+          ...(otherMatches ? { otherMatches } : {}),
         });
       },
     },
@@ -1511,7 +1617,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
     {
       name: 'openjs_module_graph',
       title: 'Module Graph',
-      description: 'Return a file\'s resolved workspace imports (dependencies), external/unresolved specifiers, and reverse importers (dependants), respecting tsconfig paths and ESM/CJS resolution.',
+      description: 'Return a file\'s resolved workspace imports and re-exports (dependencies), external/unresolved specifiers, and reverse importers/re-exporters (dependants), respecting tsconfig paths and ESM/CJS resolution.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1530,16 +1636,26 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
         const doc = await host.docAt(uri);
         if (!doc) return fail(`Could not read file: ${file}`);
 
-        // Group import bindings by specifier
-        const bySpec = new Map<string, { names: string[]; isTypeOnly: boolean }>();
-        for (const imp of doc.info.imports) {
-          let entry = bySpec.get(imp.specifier);
+        // Group import and re-export bindings by module specifier
+        const bySpec = new Map<string, { names: string[]; reExportedNames: string[]; isTypeOnly: boolean }>();
+        const ensureSpec = (specifier: string) => {
+          let entry = bySpec.get(specifier);
           if (!entry) {
-            entry = { names: [], isTypeOnly: true };
-            bySpec.set(imp.specifier, entry);
+            entry = { names: [], reExportedNames: [], isTypeOnly: true };
+            bySpec.set(specifier, entry);
           }
+          return entry;
+        };
+        for (const imp of doc.info.imports) {
+          const entry = ensureSpec(imp.specifier);
           entry.names.push(imp.imported === imp.local ? imp.imported : `${imp.imported} as ${imp.local}`);
           if (!imp.isType) entry.isTypeOnly = false;
+        }
+        for (const exp of doc.info.exports) {
+          if (!exp.specifier) continue;
+          const entry = ensureSpec(exp.specifier);
+          entry.reExportedNames.push(exp.local === exp.exported ? exp.exported : `${exp.local} as ${exp.exported}`);
+          if (!exp.isType) entry.isTypeOnly = false;
         }
 
         const imports = [...bySpec.entries()].map(([specifier, meta]) => {
@@ -1550,6 +1666,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
             isStub: resolved ? host.isStub(resolved.uri) : false,
             external: !resolved || host.isStub(resolved.uri),
             importedNames: meta.names,
+            reExportedNames: meta.reExportedNames,
             isTypeOnly: meta.isTypeOnly,
           };
         });
@@ -1561,6 +1678,11 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           for (const imp of candidate.imports) {
             if (host.index.resolveModule(candidate, imp.specifier).some((t) => t.uri === doc.uri)) {
               matchingSpecs.add(imp.specifier);
+            }
+          }
+          for (const exp of candidate.exports) {
+            if (exp.specifier && host.index.resolveModule(candidate, exp.specifier).some((t) => t.uri === doc.uri)) {
+              matchingSpecs.add(exp.specifier);
             }
           }
           if (matchingSpecs.size > 0) {
@@ -1740,16 +1862,17 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           }
         }
 
-        const files = new Set(res.references.map((r) => r.file));
+        const otherMatches = await formatOtherMatches(host, target.otherMatches);
         return ok({
           oldName,
           newName,
           kind: res.kind,
-          fileCount: files.size,
+          fileCount: res.fileCount,
           totalEdits: res.total,
           truncated: res.truncated,
           warnings,
           edits: res.references,
+          ...(otherMatches ? { otherMatches } : {}),
         });
       },
     },

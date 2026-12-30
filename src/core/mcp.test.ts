@@ -1,11 +1,18 @@
 import * as http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Index } from './index';
-import { buildOpenJsTools, MCP_ENDPOINT_PATH, McpServer, type McpToolHost } from './mcp';
+import { buildOpenJsTools, MCP_ENDPOINT_PATH, McpServer, type McpDiagnosticConfig, type McpToolHost } from './mcp';
 import { openDoc, Service, type Doc } from './service';
 import { normalizeModulePath } from './tsconfig';
 
-function createFixtureHost(files: Record<string, string>, options?: { target?: string }): McpToolHost {
+function createFixtureHost(
+  files: Record<string, string>,
+  options?: {
+    target?: string;
+    stubs?: Record<string, string>;
+    diagnosticConfig?: (uri: string) => McpDiagnosticConfig;
+  },
+): McpToolHost {
   const index = new Index();
   if (options?.target) {
     index.tsconfig = { target: options.target, paths: { '@/*': ['src/*'] } };
@@ -13,6 +20,15 @@ function createFixtureHost(files: Record<string, string>, options?: { target?: s
   const service = new Service(index);
   const docs = new Map<string, Doc>();
   const pathToUri = new Map<string, string>();
+  const stubUris = new Set<string>();
+
+  for (const [relPath, src] of Object.entries(options?.stubs ?? {})) {
+    const uri = `file:///stubs/${relPath}`;
+    const doc = openDoc(uri, src, relPath, '');
+    index.set(doc.info);
+    docs.set(uri, doc);
+    stubUris.add(uri);
+  }
 
   for (const [relPath, src] of Object.entries(files)) {
     const uri = `file:///workspace/${relPath}`;
@@ -28,15 +44,15 @@ function createFixtureHost(files: Record<string, string>, options?: { target?: s
     ready: () => Promise.resolve(),
     workspaceFolders: () => ['/workspace'],
     counts: () => ({
-      files: index.files.size,
+      files: index.files.size - stubUris.size,
       symbols: index.symbolCount,
-      stubFiles: 0,
+      stubFiles: stubUris.size,
       stubSymbols: 0,
     }),
-    isStub: () => false,
+    isStub: (uri: string) => stubUris.has(uri),
     resolveFileUri: (filePath: string) => {
       const cleaned = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-      return pathToUri.get(cleaned) ?? (docs.has(filePath) ? filePath : undefined);
+      return pathToUri.get(cleaned) ?? (docs.has(filePath) && !stubUris.has(filePath) ? filePath : undefined);
     },
     displayPath: (uri: string) => index.files.get(uri)?.relPath ?? uri,
     docAt: async (uri: string) => docs.get(uri),
@@ -45,8 +61,9 @@ function createFixtureHost(files: Record<string, string>, options?: { target?: s
       return d ? { src: d.src } : undefined;
     },
     candidateUris: (word: string) =>
-      [...docs.entries()].filter(([, d]) => d.src.includes(word)).map(([u]) => u),
+      [...docs.entries()].filter(([u, d]) => !stubUris.has(u) && d.src.includes(word)).map(([u]) => u),
     targetVersion: () => options?.target,
+    diagnosticConfig: options?.diagnosticConfig,
     stimulusControllerRefs: () => [],
     stimulusActionRefs: () => [],
     stimulusTargetRefs: () => [],
@@ -423,5 +440,83 @@ describe('McpServer & OpenJS MCP tools', () => {
     const cancelled = await diagTool.invoke({}, ac.signal);
     expect(cancelled.isError).toBe(true);
     expect(cancelled.text).toContain('cancelled');
+
+    // Unsupported MCP-Protocol-Version header is rejected with 400
+    const badProto = await httpRequest(
+      server.port,
+      'POST',
+      MCP_ENDPOINT_PATH,
+      {
+        Host: `127.0.0.1:${server.port}`,
+        Authorization: `Bearer ${server.token}`,
+        'MCP-Protocol-Version': '1999-01-01',
+        'Content-Type': 'application/json',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    );
+    expect(badProto.status).toBe(400);
+  });
+
+  it('handles barrel re-exports, includeStubs, diagnostic overrides, truncated fileCount, and ambiguous symbols', async () => {
+    const files: Record<string, string> = {
+      ...sampleFiles,
+      'src/index.ts': [
+        "export { BaseGreeter } from './base';",
+        "export * from './app';",
+      ].join('\n'),
+      'src/consumer.ts': [
+        "import { LoudGreeter } from './app';",
+        'export const g2 = new LoudGreeter();',
+      ].join('\n'),
+    };
+    const host = createFixtureHost(files, {
+      target: 'ES2022',
+      stubs: { 'global.d.ts': 'declare function globalStubHelper(): void;\n' },
+      diagnosticConfig: (uri) => ({
+        enabled: true,
+        excluded: uri.endsWith('src/unused.ts'),
+        problems: true,
+        severity: { 'unused-import': 'error' },
+      }),
+    });
+    const tools = new Map(buildOpenJsTools(host).map((t) => [t.name, t]));
+    const signal = new AbortController().signal;
+
+    // Barrel re-exports appear in both imports (outgoing) and dependants (incoming)
+    const barrelGraph = await tools.get('openjs_module_graph')!.invoke({ file: 'src/index.ts' }, signal);
+    const barrelData = barrelGraph.structuredContent as any;
+    expect(barrelData.imports.some((i: any) => i.resolvedFile === 'src/base.ts' && i.reExportedNames.includes('BaseGreeter'))).toBe(true);
+    expect(barrelData.imports.some((i: any) => i.resolvedFile === 'src/app.ts' && i.reExportedNames.includes('*'))).toBe(true);
+
+    const appGraph = await tools.get('openjs_module_graph')!.invoke({ file: 'src/app.ts' }, signal);
+    expect((appGraph.structuredContent as any).dependants.some((d: any) => d.file === 'src/index.ts')).toBe(true);
+
+    // includeStubs: false hides stubs, includeStubs: true finds them
+    const noStubs = await tools.get('openjs_find_symbols')!.invoke({ query: 'globalStubHelper', includeStubs: false }, signal);
+    expect((noStubs.structuredContent as any).symbols).toHaveLength(0);
+    const withStubs = await tools.get('openjs_find_symbols')!.invoke({ query: 'globalStubHelper', includeStubs: true }, signal);
+    expect((withStubs.structuredContent as any).symbols.map((s: any) => s.name)).toContain('globalStubHelper');
+
+    // Diagnostics honor severity overrides and file exclusions
+    const appDiag = await tools.get('openjs_diagnostics')!.invoke({ file: 'src/app.ts' }, signal);
+    expect((appDiag.structuredContent as any).diagnostics.some((d: any) => d.code === 'unused-import' && d.severity === 'error')).toBe(true);
+    const excludedDiag = await tools.get('openjs_diagnostics')!.invoke({ file: 'src/unused.ts' }, signal);
+    expect((excludedDiag.structuredContent as any).excluded).toBe(true);
+    expect((excludedDiag.structuredContent as any).filesChecked).toBe(0);
+
+    // Truncated rename preview still reports true fileCount across all affected files
+    const truncRename = await tools.get('openjs_rename_preview')!.invoke({
+      symbol: 'LoudGreeter',
+      newName: 'QuietGreeter',
+      limit: 1,
+    }, signal);
+    const truncData = truncRename.structuredContent as any;
+    expect(truncData.truncated).toBe(true);
+    expect(truncData.edits).toHaveLength(1);
+    expect(truncData.fileCount).toBeGreaterThanOrEqual(2);
+
+    // Ambiguous symbol query surfaces otherMatches for disambiguation
+    const ambig = await tools.get('openjs_symbol_info')!.invoke({ symbol: 'greet' }, signal);
+    expect((ambig.structuredContent as any).otherMatches.length).toBeGreaterThanOrEqual(1);
   });
 });
