@@ -46,6 +46,7 @@
   "commands.showDependencies.title": "Show Dependencies",
   "commands.showDependants.title": "Show Dependants",
   "commands.analyseWorkspace.title": "Analyse Workspace",
+  "commands.findUnused.title": "Find Unused & Dead Code",
   "commands.organizeImports.title": "Organize Imports",
   "commands.formatFiles.title": "Format JS/TS Files...",
   "commands.reindex.title": "Reindex Workspace",

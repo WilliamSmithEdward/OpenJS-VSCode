@@ -62,6 +62,7 @@ export const GROUPS: { label: string; actions: Action[] }[] = [
       { label: 'Organize Imports', tip: 'Sorts and removes unused imports in the active file.', icon: 'list-ordered', command: 'openjs.organizeImports', onFile: true },
       { label: 'Format JS/TS Files...', tip: 'Formats JavaScript and TypeScript files in the workspace.', icon: 'wand', command: 'openjs.formatFiles' },
       { label: 'Analyse Workspace', tip: 'Runs configured project analyzers (ESLint, Biome, Oxlint, tsc) over the workspace.', icon: 'checklist', command: 'openjs.analyseWorkspace' },
+      { label: 'Find Unused & Dead Code', tip: 'Audits the workspace for unused exports, unreferenced files, and dead local code.', icon: 'search', command: 'openjs.findUnused' },
       { label: 'Reindex Workspace', tip: 'Rebuilds the workspace, tsconfig.json, @types, and stdlib symbol index.', icon: 'refresh', command: 'openjs.reindex' },
       { label: 'Open Settings', tip: 'Opens the OpenJS Settings page.', icon: 'gear', command: 'openjs.openSettings' },
       { label: 'Show Log', tip: 'Shows the OpenJS output log.', icon: 'output', command: 'openjs.showLog' },

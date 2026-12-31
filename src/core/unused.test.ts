@@ -1,10 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { codeActions } from './actions';
+import { codeActions, type CoreEdit } from './actions';
 import { check } from './checks';
 import { Index } from './index';
+import { importLinks } from './ranges';
 import { openDoc, Service, type Doc } from './service';
 import { normalizeModulePath } from './tsconfig';
 import { extractPackageEntryPoints, findWorkspaceUnused, type UnusedAnalysisHost } from './unused';
+
+function applyEdits(src: string, edits: readonly CoreEdit[]): string {
+  const sorted = [...edits].sort((a, b) => b.start - a.start);
+  let out = src;
+  for (const e of sorted) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  return out;
+}
+
+function makeWorkspace(files: Record<string, string>, entryPaths: string[] = []): { host: UnusedAnalysisHost; docs: Map<string, Doc> } {
+  const index = new Index();
+  const service = new Service(index);
+  const docs = new Map<string, Doc>();
+  for (const [rel, src] of Object.entries(files)) {
+    const uri = `file:///ws/${rel}`;
+    const doc = openDoc(uri, src, rel, normalizeModulePath(rel));
+    index.set(doc.info);
+    docs.set(uri, doc);
+  }
+  const host: UnusedAnalysisHost = {
+    index,
+    service,
+    isStub: () => false,
+    displayPath: (u) => index.files.get(u)?.relPath ?? u,
+    docAt: async (u) => docs.get(u),
+    textAt: async (u) => {
+      const d = docs.get(u);
+      return d ? { src: d.src } : undefined;
+    },
+    candidateUris: (word) => [...docs.entries()].filter(([, d]) => d.src.includes(word)).map(([u]) => u),
+    stimulusControllerRefs: () => [],
+    packageEntryPaths: () => entryPaths,
+  };
+  return { host, docs };
+}
 
 function checkSrc(src: string, file = 'src/sample.ts') {
   const index = new Index();
@@ -160,6 +195,113 @@ describe('Scope- & role-aware dead/unused code checks', () => {
     // First unreachable spans BOTH `const x = 1;` and `console.log(x);`
     expect(src.slice(unreach[0].start, unreach[0].end)).toContain('console.log(x)');
   });
+
+  it('catches write-only compound/update private fields, if(true) else branches, and switch cases with nested if/try while respecting nested break', () => {
+    const src = [
+      'export class Counter {',
+      '  #hits = 0;',
+      '  #ticks = 0;',
+      '  #live = 0;',
+      '  bump() {',
+      '    this.#hits += 1;',
+      '    this.#ticks++;',
+      '    this.#live++;',
+      '  }',
+      '  value() { return this.#live; }',
+      '}',
+      'export function branchCheck(flag: boolean) {',
+      '  if (true) { return 1; } else { return 2; }',
+      '}',
+      'export function switchTerminates(k: number, ok: boolean) {',
+      '  switch (k) {',
+      '    case 1: if (ok) return 1; else return 2;',
+      '    default: try { return 3; } catch { throw new Error(); }',
+      '  }',
+      '  return 99;',
+      '}',
+      'export function switchWithConditionalBreak(k: number, ok: boolean) {',
+      '  switch (k) {',
+      '    case 1: if (ok) break; return 1;',
+      '    default: return 2;',
+      '  }',
+      '  return 3;',
+      '}',
+    ].join('\n');
+    const { doc, problems } = checkSrc(src);
+    const priv = problems.filter((p) => p.code === 'unused-private-member').map((p) => doc.src.slice(p.start, p.end));
+    expect(priv).toContain('#hits');
+    expect(priv).toContain('#ticks');
+    expect(priv).not.toContain('#live');
+
+    const unreachTexts = problems.filter((p) => p.code === 'unreachable').map((p) => src.slice(p.start, p.end));
+    expect(unreachTexts).toContain('{ return 2; }');
+    expect(unreachTexts.some((t) => t.startsWith('return 99'))).toBe(true);
+    expect(unreachTexts.some((t) => t.startsWith('return 3'))).toBe(false);
+  });
+
+  it('keeps Quick Fixes syntactically safe for destructuring, constant branches, and shared-line statements', () => {
+    // 1. Destructuring `const { a, b } = input` must NOT offer whole-line variable deletion
+    const destrSrc = 'export function f(input: { a: number; b: number }) {\n  const { a, b } = input;\n  return a;\n}\n';
+    const d1 = checkSrc(destrSrc);
+    const bOff = destrSrc.indexOf('b }');
+    const bActs = codeActions(d1.doc, { start: bOff, end: bOff + 1 }, d1.problems, d1.service);
+    expect(bActs.some((a) => a.title.includes("Prefix 'b'"))).toBe(true);
+    expect(bActs.some((a) => a.title.includes("Remove unused variable 'b'"))).toBe(false);
+
+    // 2. `if (false) { dead(); } else { keep(); }` quick fix unwraps to `{ keep(); }` cleanly
+    const ifFalseElse = 'export function f() {\n  if (false) {\n    dead();\n  } else {\n    return 1;\n  }\n}\n';
+    const d2 = checkSrc(ifFalseElse);
+    const p2 = d2.problems.find((p) => p.code === 'unreachable')!;
+    const act2 = codeActions(d2.doc, { start: p2.start, end: p2.end }, d2.problems, d2.service)
+      .find((a) => a.title.startsWith('Remove unreachable'))!;
+    expect(act2).toBeDefined();
+    const fixed2 = applyEdits(ifFalseElse, act2.edits);
+    expect(fixed2).toContain('return 1;');
+    expect(fixed2).not.toContain('dead()');
+    expect(openDoc('file:///ws/fixed2.ts', fixed2, 'fixed2.ts', 'fixed2').errors).toEqual([]);
+
+    // 3. `if (true) { return 1; } else { dead(); }` quick fix keeps `{ return 1; }` cleanly
+    const ifTrueElse = 'export function f() {\n  if (true) { return 1; } else { dead(); }\n}\n';
+    const d3 = checkSrc(ifTrueElse);
+    const p3 = d3.problems.find((p) => p.code === 'unreachable')!;
+    const act3 = codeActions(d3.doc, { start: p3.start, end: p3.end }, d3.problems, d3.service)
+      .find((a) => a.title.startsWith('Remove unreachable'))!;
+    expect(act3).toBeDefined();
+    const fixed3 = applyEdits(ifTrueElse, act3.edits);
+    expect(fixed3).toContain('{ return 1; }');
+    expect(fixed3).not.toContain('dead()');
+    expect(openDoc('file:///ws/fixed3.ts', fixed3, 'fixed3.ts', 'fixed3').errors).toEqual([]);
+
+    // 4. Shared-line `return 1; dead();` removes ONLY `dead();` without wiping `return 1;` or leaving stray `;`
+    const sameLine = 'export function f() {\n  return 1; dead();\n}\n';
+    const d4 = checkSrc(sameLine);
+    const p4 = d4.problems.find((p) => p.code === 'unreachable')!;
+    const act4 = codeActions(d4.doc, { start: p4.start, end: p4.end }, d4.problems, d4.service)
+      .find((a) => a.title === 'Remove unreachable code')!;
+    const fixed4 = applyEdits(sameLine, act4.edits);
+    expect(fixed4.trim()).toBe('export function f() {\n  return 1; \n}');
+    expect(openDoc('file:///ws/fixed4.ts', fixed4, 'fixed4.ts', 'fixed4').errors).toEqual([]);
+
+    // 5. Shared-line `const a = 1; const b = 2;` removes ONLY `const b = 2;` without leaving stray `;`
+    const sharedVar = 'export function f() {\n  const a = 1; const b = 2;\n  return a;\n}\n';
+    const d5 = checkSrc(sharedVar);
+    const bVarOff = sharedVar.indexOf('b = 2');
+    const act5 = codeActions(d5.doc, { start: bVarOff, end: bVarOff + 1 }, d5.problems, d5.service)
+      .find((a) => a.title === "Remove unused variable 'b'")!;
+    const fixed5 = applyEdits(sharedVar, act5.edits);
+    expect(fixed5).toContain('const a = 1;');
+    expect(fixed5).not.toContain('const b = 2');
+    expect(fixed5).not.toContain('; ;');
+    expect(openDoc('file:///ws/fixed5.ts', fixed5, 'fixed5.ts', 'fixed5').errors).toEqual([]);
+
+    // 6. Standalone unreachable `return 99;` deletes the whole line including trailing `;`
+    const soloUnreach = 'export function f() {\n  return 1;\n  return 99;\n}\n';
+    const d6 = checkSrc(soloUnreach);
+    const p6 = d6.problems.find((p) => p.code === 'unreachable')!;
+    const act6 = codeActions(d6.doc, { start: p6.start, end: p6.end }, d6.problems, d6.service)
+      .find((a) => a.title === 'Remove unreachable code')!;
+    expect(applyEdits(soloUnreach, act6.edits)).toBe('export function f() {\n  return 1;\n}\n');
+  });
 });
 
 describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
@@ -228,5 +370,132 @@ describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
     expect(names).toContain('deadExport:false');
     expect(names).not.toContain('activeHelper:false');
     expect(names).not.toContain('activate:false');
+  });
+
+  it('uses import graph to catch common export names, handle aliased exports, multi-hop barrels, namespaces, and CJS require', async () => {
+    const { host } = makeWorkspace({
+      'src/index.ts': [
+        "export * from './core';",
+        "import { explicitIdx } from './core/index';",
+        "import { publicApi } from './aliased';",
+        "import * as ns from './nsMod';",
+        "const cjs = require('./cjsMod');",
+        'export function main() {',
+        '  const init = 1;', // Same name as unused export `init` in `src/common.ts`!
+        '  const x: ns.LiveType = { v: 1 };',
+        '  return init + explicitIdx() + publicApi() + ns.usedFn() + cjs.usedCjs() + x.v;',
+        '}',
+      ].join('\n'),
+      'src/core/index.ts': [
+        "export * from './deep';",
+        "export { picked as publicPicked } from './selective';",
+        'export function explicitIdx() { return 1; }',
+      ].join('\n'),
+      'src/core/deep.ts': 'export function deepPublic() { return 1; }\n',
+      'src/core/selective.ts': [
+        'export function picked() { return 1; }',
+        'export function notPicked() { return 2; }',
+      ].join('\n'),
+      'src/common.ts': [
+        'export function init() { return 0; }',
+        'export const config = { a: 1 };',
+      ].join('\n'),
+      'src/aliased.ts': [
+        'function internalHelper() { return 1; }',
+        'function deadInternal() { return 2; }',
+        'export { internalHelper as publicApi, deadInternal as deadAlias };',
+      ].join('\n'),
+      'src/nsMod.ts': [
+        'export interface LiveType { v: number }',
+        'export interface DeadType { v: number }',
+        'export function usedFn() { return 1; }',
+        'export function deadFn() { return 2; }',
+      ].join('\n'),
+      'src/cjsMod.js': [
+        'export function usedCjs() { return 1; }',
+        'export function deadCjs() { return 2; }',
+      ].join('\n'),
+    }, ['src/index.ts']);
+
+    const res = await findWorkspaceUnused(host, { includeLocal: false });
+    const unusedNames = res.unusedExports.map((e) => e.name);
+
+    // Common names (`init`, `config`) caught even though `src/index.ts` defines a local `init`
+    expect(unusedNames).toContain('init');
+    expect(unusedNames).toContain('config');
+
+    // Aliased export `publicApi` is live; `deadAlias` is unused with usedInternally=false (export clause doesn't count as internal read)
+    expect(unusedNames).not.toContain('publicApi');
+    expect(unusedNames).not.toContain('internalHelper');
+    const deadAlias = res.unusedExports.find((e) => e.name === 'deadAlias');
+    expect(deadAlias).toBeDefined();
+    expect(deadAlias?.usedInternally).toBe(false);
+
+    // Multi-hop barrel `deepPublic`, explicit `./core/index` import `explicitIdx`, and named re-export `picked` are live; `notPicked` is unused
+    expect(unusedNames).not.toContain('deepPublic');
+    expect(unusedNames).not.toContain('explicitIdx');
+    expect(unusedNames).not.toContain('picked');
+    expect(unusedNames).toContain('notPicked');
+
+    // Namespace `import * as ns` and CJS `require` track individual property & type accesses
+    expect(unusedNames).not.toContain('usedFn');
+    expect(unusedNames).not.toContain('LiveType');
+    expect(unusedNames).toContain('deadFn');
+    expect(unusedNames).toContain('DeadType');
+    expect(unusedNames).not.toContain('usedCjs');
+    expect(unusedNames).toContain('deadCjs');
+  });
+
+  it('tracks side-effect imports, standalone require(), and dynamic import() in unreferencedFiles and importLinks', async () => {
+    const { host, docs } = makeWorkspace({
+      'src/app.ts': [
+        "import './polyfills';",
+        "require('./setup');",
+        "export async function load() { return import('./lazy'); }",
+      ].join('\n'),
+      'src/polyfills.ts': 'export const poly = true;\n',
+      'src/setup.ts': 'export const ready = true;\n',
+      'src/lazy.ts': 'export function lazyRun() { return 42; }\n',
+      'src/trulyOrphan.ts': 'export const x = 1;\n',
+    }, ['src/app.ts']);
+
+    const appDoc = docs.get('file:///ws/src/app.ts')!;
+    expect(importLinks(appDoc).map((l) => l.specifier)).toEqual(['./polyfills', './setup', './lazy']);
+
+    const res = await findWorkspaceUnused(host, { includeLocal: false });
+    expect(res.unreferencedFiles.map((f) => f.file)).toEqual(['src/trulyOrphan.ts']);
+    // Dynamic `import('./lazy')` and standalone `require('./setup')` conservatively keep exports live
+    expect(res.unusedExports.map((e) => e.name)).not.toContain('lazyRun');
+    expect(res.unusedExports.map((e) => e.name)).not.toContain('ready');
+  });
+
+  it('surfaces test-only exports and files only when ignoreTests is enabled', async () => {
+    const { host } = makeWorkspace({
+      'src/index.ts': "import { prodFn } from './lib';\nexport const out = prodFn();\n",
+      'src/lib.ts': [
+        'export function prodFn() { return 1; }',
+        'export function testOnlyFn() { return 2; }',
+      ].join('\n'),
+      'src/testOnlyFile.ts': 'export const fixture = 123;\n',
+      'src/lib.test.ts': [
+        "import { testOnlyFn } from './lib';",
+        "import { fixture } from './testOnlyFile';",
+        'testOnlyFn(); console.log(fixture);',
+      ].join('\n'),
+    }, ['src/index.ts']);
+
+    const defaultRes = await findWorkspaceUnused(host, { includeLocal: false });
+    expect(defaultRes.unusedExports.map((e) => e.name)).not.toContain('testOnlyFn');
+    expect(defaultRes.unreferencedFiles.map((f) => f.file)).not.toContain('src/testOnlyFile.ts');
+
+    const strictRes = await findWorkspaceUnused(host, { includeLocal: false, ignoreTests: true });
+    const testExp = strictRes.unusedExports.find((e) => e.name === 'testOnlyFn');
+    expect(testExp).toBeDefined();
+    expect(testExp?.usedOnlyInTests).toBe(true);
+    expect(strictRes.unusedExports.map((e) => e.name)).not.toContain('prodFn');
+
+    const testFile = strictRes.unreferencedFiles.find((f) => f.file === 'src/testOnlyFile.ts');
+    expect(testFile).toBeDefined();
+    expect(testFile?.usedOnlyInTests).toBe(true);
   });
 });

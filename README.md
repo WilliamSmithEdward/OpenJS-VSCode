@@ -32,7 +32,8 @@ dependencies, no account, no telemetry, and no paid tier.
   (`unused-import`, `unused-variable`, `unused-declaration`,
   `unused-private-member`, `unreachable`, `duplicate-key`,
   `self-compare`, `deprecated`, `too-few-arguments`, `too-many-arguments` with
-  `// openjs-ignore` and per-rule severity overrides), Organize Imports, Fix
+  `// openjs-ignore` and per-rule severity overrides), **Find Unused & Dead
+  Code** workspace audit, Organize Imports, Fix
   All, Auto-Import, Generate JSDoc, Generate Constructor, Implement Interface
   Members, Inline Constant, Extract to Constant, Paste with Imports,
   Move/Rename File import updates, and cross-file Rename.

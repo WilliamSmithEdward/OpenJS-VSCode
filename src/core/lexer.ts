@@ -50,14 +50,6 @@ export const KEYWORDS = new Set<string>([
   'typeof', 'var', 'void', 'while', 'with', 'yield',
 ]);
 
-export const TS_CONTEXTUAL_KEYWORDS = new Set<string>([
-  'abstract', 'accessor', 'any', 'as', 'asserts', 'async', 'bigint', 'boolean',
-  'declare', 'from', 'get', 'implements', 'infer', 'interface', 'is', 'keyof',
-  'module', 'namespace', 'never', 'number', 'object', 'of', 'out', 'override',
-  'private', 'protected', 'public', 'readonly', 'require', 'satisfies', 'set',
-  'static', 'string', 'symbol', 'type', 'undefined', 'unique', 'unknown', 'using',
-]);
-
 const REGEX_PREV_KEYWORDS = new Set<string>([
   'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
   'in', 'instanceof', 'new', 'of', 'else', 'do',

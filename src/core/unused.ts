@@ -2,10 +2,12 @@
  * Cross-file workspace dead-code analysis (unused exports, unreferenced files,
  * and single-file dead/unused diagnostics) with zero `vscode` imports.
  */
+import { eachChild, pathAt, type Node, type ObjectPattern } from './ast';
 import { check as runChecks } from './checks';
 import type { Index } from './index';
 import type { Doc, Service } from './service';
 import { stimulusIdentifier } from './stimulus';
+import type { FileInfo, Sym } from './symbols';
 import { isTestFilePath } from './testrunner';
 
 export const UNUSED_DIAGNOSTIC_CODES = new Set([
@@ -36,12 +38,14 @@ export interface UnusedExportItem {
   line: number;
   column: number;
   usedInternally: boolean;
+  usedOnlyInTests?: boolean;
 }
 
 export interface UnreferencedFileItem {
   file: string;
   symbols: number;
   lines: number;
+  usedOnlyInTests?: boolean;
 }
 
 export interface UnusedLocalItem {
@@ -58,6 +62,8 @@ export interface WorkspaceUnusedOptions {
   includeExports?: boolean;
   includeFiles?: boolean;
   includeLocal?: boolean;
+  /** When true, ignore imports originating from test files so test-only exports and files are surfaced. */
+  ignoreTests?: boolean;
   limit?: number;
   signal?: AbortSignal;
 }
@@ -160,6 +166,128 @@ function offsetToLineCol(starts: readonly number[], offset: number): { line: num
   return { line: lo + 1, column: Math.max(1, offset - starts[lo] + 1) };
 }
 
+interface NamespaceUsage {
+  usedProps: Set<string>;
+  escapesWhole: boolean;
+}
+
+/**
+ * Inspects how a namespace import (`import * as ns`) or CommonJS `const lib = require(...)`
+ * binding is accessed inside a file. Non-computed member reads, object destructuring,
+ * and qualified type references (`ns.Foo`) record individual property names; any other
+ * value escape (`fn(ns)`, `{ ...ns }`, `ns[k]`, `typeof ns`) sets `escapesWhole = true`.
+ */
+function inspectNamespaceUsage(doc: Doc, localName: string): NamespaceUsage {
+  const usedProps = new Set<string>();
+  let escapesWhole = false;
+
+  const escaped = localName.replace(/\$/g, '\\$');
+  const typeMemberRe = new RegExp(`(?<![\\w$.])${escaped}\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, 'g');
+  const typeBareRe = new RegExp(`(?<![\\w$.])${escaped}(?![\\w$])`);
+
+  const readPatternProps = (pat: ObjectPattern): void => {
+    for (const prop of pat.props) {
+      if (prop.rest || prop.computed) {
+        escapesWhole = true;
+      } else if (prop.key?.kind === 'Ident') {
+        usedProps.add(prop.key.name);
+      } else if (prop.key?.kind === 'Literal' && prop.key.type === 'string') {
+        usedProps.add(prop.key.raw.slice(1, -1));
+      }
+      // Visit default value expressions inside destructured properties
+      if (prop.value.kind === 'AssignPattern') {
+        visit(prop.value.right, prop.value);
+      }
+    }
+  };
+
+  const visit = (node: Node, parent?: Node): void => {
+    if (escapesWhole) return;
+    if (node.kind === 'ImportDecl') return;
+
+    if (node.kind === 'VarDeclarator') {
+      if (node.id.kind === 'Ident' && node.id.name === localName) {
+        if (node.type) visit(node.type, node);
+        if (node.init) visit(node.init, node);
+        return;
+      }
+      if (node.id.kind === 'ObjectPattern' && node.init?.kind === 'Ident' && node.init.name === localName) {
+        readPatternProps(node.id);
+        if (node.type) visit(node.type, node);
+        return;
+      }
+    }
+
+    if (
+      node.kind === 'Assign'
+      && node.op === '='
+      && node.left.kind === 'ObjectPattern'
+      && node.right.kind === 'Ident'
+      && node.right.name === localName
+    ) {
+      readPatternProps(node.left);
+      return;
+    }
+
+    if (node.kind === 'Member' && !node.computed && node.object.kind === 'Ident' && node.object.name === localName) {
+      if (node.property.kind === 'Ident') {
+        usedProps.add(node.property.name);
+      }
+      return;
+    }
+
+    if (node.kind === 'TypeNode') {
+      if (node.names.some((id) => id.name === localName)) {
+        typeMemberRe.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = typeMemberRe.exec(node.text)) !== null) {
+          usedProps.add(m[1]);
+        }
+        const stripped = node.text.replace(typeMemberRe, '');
+        if (typeBareRe.test(stripped)) {
+          escapesWhole = true;
+        }
+      }
+      return;
+    }
+
+    if (node.kind === 'Ident' && node.name === localName) {
+      // Skip non-reference identifier positions (property keys, member names, declarations)
+      if (parent) {
+        if (parent.kind === 'Member' && !parent.computed && parent.property === node) return;
+        if (parent.kind === 'Prop' && !parent.computed && !parent.shorthand && parent.key === node) return;
+        if (parent.kind === 'ObjectPatternProp' && !parent.computed && !parent.shorthand && parent.key === node) return;
+        if (parent.kind === 'TypeMember' && parent.name === node) return;
+        if (parent.kind === 'JsxAttr' && parent.name === node) return;
+        if (parent.kind === 'ExportSpecifier' && parent.exported === node) return;
+        if ((parent.kind === 'FieldDef' || parent.kind === 'MethodDef') && !parent.computed && parent.name === node) return;
+        if ((parent.kind === 'FunctionDecl' || parent.kind === 'ClassDecl' || parent.kind === 'InterfaceDecl' || parent.kind === 'TypeAliasDecl' || parent.kind === 'EnumDecl') && parent.name === node) return;
+      }
+      escapesWhole = true;
+      return;
+    }
+
+    eachChild(node, (child) => visit(child, node));
+  };
+
+  visit(doc.program);
+  return { usedProps, escapesWhole };
+}
+
+function exportedNamesFor(file: FileInfo, sym: Sym): string[] {
+  const clauseNames = file.exports
+    .filter((e) => !e.specifier && e.local === sym.name)
+    .map((e) => e.exported);
+  const out = new Set<string>(clauseNames);
+  if (sym.isDefaultExport || sym.name === 'default') {
+    out.add('default');
+  } else if (!sym.exportClauseOnly) {
+    out.add(sym.name);
+  }
+  if (out.size === 0) out.add(sym.name);
+  return [...out];
+}
+
 export async function findWorkspaceUnused(
   host: UnusedAnalysisHost,
   options: WorkspaceUnusedOptions = {},
@@ -167,6 +295,7 @@ export async function findWorkspaceUnused(
   const includeExports = options.includeExports !== false;
   const includeFiles = options.includeFiles !== false && !options.fileUri;
   const includeLocal = options.includeLocal !== false;
+  const ignoreTests = options.ignoreTests === true;
   const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 100), 500));
   const signal = options.signal;
 
@@ -175,34 +304,80 @@ export async function findWorkspaceUnused(
     const norm = normalizeRel(relPath).toLowerCase();
     return entryPaths.has(norm);
   };
+  const isPublicEntryFile = (info: FileInfo): boolean => {
+    const rel = normalizeRel(info.relPath);
+    if (isPackageEntry(rel) || COMMON_ENTRY_RE.test(rel) || FRAMEWORK_ROUTE_RE.test(rel) || CONFIG_FILE_RE.test(rel)) {
+      return true;
+    }
+    const ctrlId = stimulusIdentifier(rel);
+    return Boolean(ctrlId && host.stimulusControllerRefs(ctrlId).length > 0);
+  };
 
-  // Precompute incoming module reference set + re-export targets in one O(files * imports) pass.
+  // Precompute incoming module reference graph (static imports, re-exports, side-effect/dynamic/require refs)
+  // in a single O(files * imports) pass.
   const referencedUris = new Set<string>();
-  const defaultImporters = new Map<string, Set<string>>();
-  const barrelReExporters = new Map<string, Set<string>>();
+  const prodReferencedUris = new Set<string>();
+  const namedImporters = new Map<string, Map<string, { from: string; isTest: boolean }[]>>();
+  const defaultImporters = new Map<string, { from: string; local: string; isTest: boolean }[]>();
+  const namespaceImporters = new Map<string, { from: string; local: string; isTest: boolean }[]>();
+  const dynamicImporters = new Map<string, { from: string; isTest: boolean }[]>();
+  const reExportEdges = new Map<string, { from: string; local: string; exported: string; isTest: boolean }[]>();
+
+  const pushMapList = <V>(map: Map<string, V[]>, key: string, value: V): void => {
+    let list = map.get(key);
+    if (!list) map.set(key, list = []);
+    list.push(value);
+  };
 
   for (const file of host.index.files.values()) {
     if (host.isStub(file.uri)) continue;
+    const isTestF = isTestFilePath(normalizeRel(file.relPath));
+
     for (const imp of file.imports) {
       for (const target of host.index.resolveModule(file, imp.specifier)) {
         if (target.uri === file.uri) continue;
         referencedUris.add(target.uri);
-        if (imp.imported === 'default') {
-          let set = defaultImporters.get(target.uri);
-          if (!set) defaultImporters.set(target.uri, set = new Set());
-          set.add(file.uri);
+        if (!isTestF) prodReferencedUris.add(target.uri);
+
+        if (imp.imported === '*') {
+          pushMapList(namespaceImporters, target.uri, { from: file.uri, local: imp.local, isTest: isTestF });
+        } else if (imp.imported === 'default') {
+          pushMapList(defaultImporters, target.uri, { from: file.uri, local: imp.local, isTest: isTestF });
+          if (imp.isRequire) {
+            pushMapList(namespaceImporters, target.uri, { from: file.uri, local: imp.local, isTest: isTestF });
+          }
+        } else {
+          let byName = namedImporters.get(target.uri);
+          if (!byName) namedImporters.set(target.uri, byName = new Map());
+          pushMapList(byName, imp.imported, { from: file.uri, isTest: isTestF });
         }
       }
     }
+
     for (const exp of file.exports) {
       if (!exp.specifier) continue;
       for (const target of host.index.resolveModule(file, exp.specifier)) {
         if (target.uri === file.uri) continue;
         referencedUris.add(target.uri);
-        if (exp.exported === '*' || exp.local === 'default') {
-          let set = barrelReExporters.get(target.uri);
-          if (!set) barrelReExporters.set(target.uri, set = new Set());
-          set.add(file.uri);
+        if (!isTestF) prodReferencedUris.add(target.uri);
+        pushMapList(reExportEdges, target.uri, {
+          from: file.uri,
+          local: exp.local,
+          exported: exp.exported,
+          isTest: isTestF,
+        });
+      }
+    }
+
+    if (file.moduleRefs) {
+      for (const ref of file.moduleRefs) {
+        for (const target of host.index.resolveModule(file, ref.specifier)) {
+          if (target.uri === file.uri) continue;
+          referencedUris.add(target.uri);
+          if (!isTestF) prodReferencedUris.add(target.uri);
+          if (ref.kind === 'dynamic' || ref.kind === 'require') {
+            pushMapList(dynamicImporters, target.uri, { from: file.uri, isTest: isTestF });
+          }
         }
       }
     }
@@ -213,6 +388,7 @@ export async function findWorkspaceUnused(
     : [...host.index.files.values()].filter((f) => !host.isStub(f.uri) && !f.isDts);
 
   const deadExports: UnusedExportItem[] = [];
+  const testOnlyExports: UnusedExportItem[] = [];
   const internalOnlyExports: UnusedExportItem[] = [];
   const unreferencedFiles: UnreferencedFileItem[] = [];
   const localIssues: UnusedLocalItem[] = [];
@@ -231,13 +407,123 @@ export async function findWorkspaceUnused(
     return d;
   };
 
+  // Cached namespace-member usage per `(fromUri, localName)` so multi-export files inspect each importer once.
+  const nsUsageCache = new Map<string, NamespaceUsage>();
+  const getNamespaceUsage = async (fromUri: string, localName: string): Promise<NamespaceUsage> => {
+    const key = `${fromUri}\0${localName}`;
+    const cached = nsUsageCache.get(key);
+    if (cached) return cached;
+    const fromDoc = await getDoc(fromUri);
+    const usage: NamespaceUsage = fromDoc
+      ? inspectNamespaceUsage(fromDoc, localName)
+      : { usedProps: new Set(), escapesWhole: true };
+    if (nsUsageCache.size >= 512) nsUsageCache.clear();
+    nsUsageCache.set(key, usage);
+    return usage;
+  };
+
+  /**
+   * Classifies whether `(startUri, exportedName)` is consumed by production code,
+   * only by test code, or completely unused across the import and transitive
+   * re-export graph.
+   */
+  const classifyExportUsage = async (
+    startUri: string,
+    exportedName: string,
+  ): Promise<'prod' | 'test-only' | 'unused'> => {
+    let usedInProd = false;
+    let usedInTest = false;
+    const mark = (isTest: boolean): void => {
+      if (isTest) usedInTest = true;
+      else usedInProd = true;
+    };
+
+    const visited = new Set<string>();
+    const queue: { uri: string; name: string }[] = [{ uri: startUri, name: exportedName }];
+    visited.add(`${startUri}\0${exportedName}`);
+
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+
+      // If this export was transitively re-exported by a public entry point, it is live public API.
+      if (cur.uri !== startUri) {
+        const curInfo = host.index.files.get(cur.uri);
+        if (curInfo && isPublicEntryFile(curInfo)) return 'prod';
+      }
+
+      // Direct named / default imports
+      if (cur.name === 'default') {
+        const defs = defaultImporters.get(cur.uri);
+        if (defs) {
+          for (const imp of defs) mark(imp.isTest);
+        }
+        const namedDef = namedImporters.get(cur.uri)?.get('default');
+        if (namedDef) {
+          for (const imp of namedDef) mark(imp.isTest);
+        }
+      } else {
+        const named = namedImporters.get(cur.uri)?.get(cur.name);
+        if (named) {
+          for (const imp of named) mark(imp.isTest);
+        }
+      }
+      if (usedInProd) return 'prod';
+
+      // Dynamic `import('./mod')` or standalone `require('./mod')` (conservative: keeps exports live)
+      const dyn = dynamicImporters.get(cur.uri);
+      if (dyn) {
+        for (const imp of dyn) mark(imp.isTest);
+        if (usedInProd) return 'prod';
+      }
+
+      // Namespace imports (`import * as ns`) and CJS `const lib = require('./mod')`
+      const nsList = namespaceImporters.get(cur.uri);
+      if (nsList) {
+        for (const imp of nsList) {
+          if (imp.isTest && usedInTest) continue;
+          const usage = await getNamespaceUsage(imp.from, imp.local);
+          if (usage.escapesWhole || usage.usedProps.has(cur.name)) {
+            mark(imp.isTest);
+            if (usedInProd) return 'prod';
+          }
+        }
+      }
+
+      // Transitive re-exports (`export *`, `export * as ns`, `export { a as b }`)
+      const reExps = reExportEdges.get(cur.uri);
+      if (reExps) {
+        for (const edge of reExps) {
+          let nextName: string | undefined;
+          if (edge.local === '*' && edge.exported === '*') {
+            if (cur.name !== 'default') nextName = cur.name;
+          } else if (edge.local === '*' && edge.exported !== '*') {
+            nextName = edge.exported;
+          } else if (edge.local === cur.name) {
+            nextName = edge.exported;
+          }
+          if (!nextName) continue;
+          const key = `${edge.from}\0${nextName}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            queue.push({ uri: edge.from, name: nextName });
+          }
+        }
+      }
+    }
+
+    return usedInProd ? 'prod' : usedInTest ? 'test-only' : 'unused';
+  };
+
+  const buildUnusedExports = (): UnusedExportItem[] =>
+    [...deadExports, ...testOnlyExports, ...internalOnlyExports].slice(0, limit);
+
   for (const file of targetFiles) {
     if (signal?.aborted) {
       return {
         filesScanned,
         totals: { exports: totalExports, files: totalFiles, local: totalLocal },
         truncated: false,
-        unusedExports: [...deadExports, ...internalOnlyExports].slice(0, limit),
+        unusedExports: buildUnusedExports(),
         unreferencedFiles,
         localIssues,
         cancelled: true,
@@ -254,6 +540,7 @@ export async function findWorkspaceUnused(
     const hasStimulusTemplate = Boolean(ctrlId && host.stimulusControllerRefs(ctrlId).length > 0);
 
     // 1. Unreferenced (orphan) files
+    const isReferenced = ignoreTests ? prodReferencedUris.has(file.uri) : referencedUris.has(file.uri);
     if (
       includeFiles
       && !isTest
@@ -262,16 +549,18 @@ export async function findWorkspaceUnused(
       && !isEntry
       && !COMMON_ENTRY_RE.test(rel)
       && !hasStimulusTemplate
-      && !referencedUris.has(file.uri)
+      && !isReferenced
     ) {
       totalFiles++;
       if (unreferencedFiles.length < limit) {
         const text = await host.textAt(file.uri);
         const lines = text ? buildLineStarts(text.src).length : 0;
+        const onlyInTests = ignoreTests && referencedUris.has(file.uri);
         unreferencedFiles.push({
           file: host.displayPath(file.uri),
           symbols: file.symbols.length,
           lines,
+          ...(onlyInTests ? { usedOnlyInTests: true } : {}),
         });
       }
     }
@@ -279,15 +568,7 @@ export async function findWorkspaceUnused(
     // 2. Unused exports
     if (includeExports && !isTest && !isConfig && !isRoute && !isEntry && !hasStimulusTemplate) {
       const exportedSyms = file.symbols.filter((s) => s.exported && !s.name.startsWith('_'));
-      const reExporters = barrelReExporters.get(file.uri);
-      const reExportedByEntry = Boolean(
-        reExporters && [...reExporters].some((u) => {
-          const info = host.index.files.get(u);
-          return info && (isPackageEntry(info.relPath) || COMMON_ENTRY_RE.test(normalizeRel(info.relPath)));
-        }),
-      );
-
-      if (exportedSyms.length > 0 && !reExportedByEntry) {
+      if (exportedSyms.length > 0) {
         let ownDoc: Doc | undefined;
         let ownStarts: number[] | undefined;
 
@@ -297,53 +578,61 @@ export async function findWorkspaceUnused(
               filesScanned,
               totals: { exports: totalExports, files: totalFiles, local: totalLocal },
               truncated: false,
-              unusedExports: [...deadExports, ...internalOnlyExports].slice(0, limit),
+              unusedExports: buildUnusedExports(),
               unreferencedFiles,
               localIssues,
               cancelled: true,
             };
           }
 
-          let usedExternally = false;
-          if (sym.name === 'default' || sym.isDefaultExport) {
-            if (defaultImporters.get(file.uri)?.size) {
-              usedExternally = true;
+          const exportedNames = exportedNamesFor(file, sym);
+          let bestUsage: 'prod' | 'test-only' | 'unused' = 'unused';
+          for (const expName of exportedNames) {
+            const u = await classifyExportUsage(file.uri, expName);
+            if (u === 'prod') {
+              bestUsage = 'prod';
+              break;
             }
-          }
-          if (!usedExternally && sym.name !== 'default') {
-            const candidates = host.candidateUris(sym.name);
-            for (const candUri of candidates) {
-              if (candUri === file.uri) continue;
-              const candDoc = await getDoc(candUri);
-              if (!candDoc) continue;
-              if (host.service.referencesInDoc(candDoc, sym.name).length > 0) {
-                usedExternally = true;
-                break;
-              }
-            }
+            if (u === 'test-only') bestUsage = 'test-only';
           }
 
-          if (!usedExternally) {
+          const report = bestUsage === 'unused' || (ignoreTests && bestUsage === 'test-only');
+          if (report) {
             totalExports++;
-            if (deadExports.length < limit || internalOnlyExports.length < limit) {
+            const usedOnlyInTests = bestUsage === 'test-only';
+            if (deadExports.length < limit || testOnlyExports.length < limit || internalOnlyExports.length < limit) {
               ownDoc ??= await getDoc(file.uri);
               if (ownDoc) {
                 ownStarts ??= buildLineStarts(ownDoc.src);
                 const ownRefs = sym.name === 'default'
                   ? []
-                  : host.service.referencesInDoc(ownDoc, sym.name)
-                    .filter((r) => !(r.start === sym.nameStart && r.end === sym.nameEnd));
+                  : host.service.referencesInDoc(ownDoc, sym.name).filter((r) => {
+                      if (r.start === sym.nameStart && r.end === sym.nameEnd) return false;
+                      const rPath = pathAt(ownDoc!.program, r.start);
+                      const parent = rPath.length >= 2 ? rPath[rPath.length - 2] : undefined;
+                      if (parent?.kind === 'ExportSpecifier') return false;
+                      if (parent?.kind === 'ExportDecl' && parent.exportKind === 'default') return false;
+                      return true;
+                    });
                 const usedInternally = ownRefs.length > 0;
-                const bucket = usedInternally ? internalOnlyExports : deadExports;
+                const bucket = usedOnlyInTests
+                  ? testOnlyExports
+                  : usedInternally
+                    ? internalOnlyExports
+                    : deadExports;
                 if (bucket.length < limit) {
                   const pos = offsetToLineCol(ownStarts, sym.nameStart);
+                  const displayName = exportedNames.length === 1 && exportedNames[0] !== 'default'
+                    ? exportedNames[0]
+                    : sym.name;
                   bucket.push({
-                    name: sym.name,
+                    name: displayName,
                     fqn: sym.fqn,
                     kind: sym.kind,
                     file: host.displayPath(file.uri),
                     ...pos,
                     usedInternally,
+                    ...(usedOnlyInTests ? { usedOnlyInTests: true } : {}),
                   });
                 }
               }
@@ -378,7 +667,7 @@ export async function findWorkspaceUnused(
     }
   }
 
-  const unusedExports = [...deadExports, ...internalOnlyExports].slice(0, limit);
+  const unusedExports = buildUnusedExports();
   return {
     filesScanned,
     totals: {

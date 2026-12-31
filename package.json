@@ -401,6 +401,12 @@
         "enablement": "isWorkspaceTrusted"
       },
       {
+        "command": "openjs.findUnused",
+        "title": "%commands.findUnused.title%",
+        "category": "OpenJS",
+        "icon": "$(search)"
+      },
+      {
         "command": "openjs.organizeImports",
         "title": "%commands.organizeImports.title%",
         "category": "OpenJS"

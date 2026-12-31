@@ -64,7 +64,7 @@ function isSensitiveEnvPath(fsPath: string): boolean {
   return base === '.env' || base.startsWith('.env.');
 }
 
-function createWorkspaceHost(workspace: Workspace): McpToolHost {
+export function createWorkspaceHost(workspace: Workspace): McpToolHost {
   const diagExcludeCache = new Map<string, RegExp[]>();
   const compiledDiagExcludes = (globs: string[]): RegExp[] => {
     const key = globs.join('\n');

@@ -125,8 +125,16 @@ export function resolveSpecifierCandidates(
       else stack.push(part);
     }
     const joined = stack.join('/');
-    candidates.push(joined);
-    candidates.push(`${joined}/index`);
+    if (joined) {
+      candidates.push(joined);
+      if (/\/index$/i.test(joined)) {
+        candidates.push(joined.replace(/\/index$/i, ''));
+      } else {
+        candidates.push(`${joined}/index`);
+      }
+    } else {
+      candidates.push('index');
+    }
     return candidates;
   }
 

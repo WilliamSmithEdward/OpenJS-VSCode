@@ -154,6 +154,35 @@ function markScopeChainUsed(scope: Scope): void {
   }
 }
 
+function containsSwitchBreak(node: Node, insideInnerBreakable = false): boolean {
+  if (node.kind === 'Break') {
+    return !insideInnerBreakable || Boolean(node.label);
+  }
+  if (
+    node.kind === 'FunctionDecl'
+    || node.kind === 'FunctionExpr'
+    || node.kind === 'ArrowFunction'
+    || node.kind === 'MethodDef'
+    || node.kind === 'ClassDecl'
+    || node.kind === 'ClassExpr'
+    || node.kind === 'StaticBlock'
+  ) {
+    return false;
+  }
+  const nextInner = insideInnerBreakable
+    || node.kind === 'While'
+    || node.kind === 'DoWhile'
+    || node.kind === 'For'
+    || node.kind === 'ForIn'
+    || node.kind === 'ForOf'
+    || node.kind === 'Switch';
+  let found = false;
+  eachChild(node, (child) => {
+    if (!found && containsSwitchBreak(child, nextInner)) found = true;
+  });
+  return found;
+}
+
 function alwaysTerminates(stmt: Stmt): boolean {
   switch (stmt.kind) {
     case 'Return':
@@ -171,12 +200,29 @@ function alwaysTerminates(stmt: Stmt): boolean {
     case 'Switch': {
       const hasDefault = stmt.cases.some((c) => !c.test);
       if (!hasDefault) return false;
-      // Conservative: every case (or fallthrough group) must terminate via return/throw (not break).
-      const terminatesWithoutBreak = (stmts: readonly Stmt[]): boolean => {
+      const stmtTerminatesNoBreak = (s: Stmt): boolean => {
+        if (containsSwitchBreak(s)) return false;
+        switch (s.kind) {
+          case 'Return':
+          case 'Throw':
+            return true;
+          case 'Block':
+            return listTerminatesNoBreak(s.body);
+          case 'If':
+            return Boolean(s.alternate) && stmtTerminatesNoBreak(s.consequent) && stmtTerminatesNoBreak(s.alternate!);
+          case 'Try':
+            if (s.finalizer && stmtTerminatesNoBreak(s.finalizer)) return true;
+            return stmtTerminatesNoBreak(s.block) && (!s.handler || stmtTerminatesNoBreak(s.handler.body));
+          case 'Switch':
+            return alwaysTerminates(s);
+          default:
+            return false;
+        }
+      };
+      const listTerminatesNoBreak = (stmts: readonly Stmt[]): boolean => {
         for (const s of stmts) {
-          if (s.kind === 'Break') return false;
-          if (s.kind === 'Return' || s.kind === 'Throw') return true;
-          if (s.kind === 'Block' && terminatesWithoutBreak(s.body)) return true;
+          if (containsSwitchBreak(s)) return false;
+          if (stmtTerminatesNoBreak(s)) return true;
         }
         return false;
       };
@@ -187,7 +233,7 @@ function alwaysTerminates(stmt: Stmt): boolean {
           if (i === stmt.cases.length - 1) return false;
           continue;
         }
-        if (!terminatesWithoutBreak(c.consequent)) return false;
+        if (!listTerminatesNoBreak(c.consequent)) return false;
       }
       return true;
     }
@@ -315,24 +361,40 @@ function checkUnusedPrivateMembers(cls: ClassDecl | ClassExpr, raw: Problem[]): 
       }
     }
 
-    // Skip pure write-only `this.#field = expr` / `this.privField = expr` directly in ExprStmt for fields
-    if (
-      node.kind === 'ExprStmt'
-      && node.expr.kind === 'Assign'
-      && node.expr.op === '='
-      && node.expr.left.kind === 'Member'
-      && !node.expr.left.computed
-      && node.expr.left.object.kind === 'This'
-    ) {
-      const prop = node.expr.left.property;
-      const entry = prop.kind === 'PrivateIdent'
-        ? members.get(prop.name)
-        : prop.kind === 'Ident'
-          ? members.get(`ts:${prop.name}`)
-          : undefined;
-      if (entry?.kind === 'field') {
-        visitClassNode(node.expr.right, node.expr);
-        return;
+    // Skip pure write-only `this.#field = expr`, `this.#field += expr`, `this.#field++` directly in ExprStmt for fields
+    if (node.kind === 'ExprStmt') {
+      if (
+        node.expr.kind === 'Assign'
+        && node.expr.left.kind === 'Member'
+        && !node.expr.left.computed
+        && node.expr.left.object.kind === 'This'
+      ) {
+        const prop = node.expr.left.property;
+        const entry = prop.kind === 'PrivateIdent'
+          ? members.get(prop.name)
+          : prop.kind === 'Ident'
+            ? members.get(`ts:${prop.name}`)
+            : undefined;
+        if (entry?.kind === 'field') {
+          visitClassNode(node.expr.right, node.expr);
+          return;
+        }
+      }
+      if (
+        node.expr.kind === 'Update'
+        && node.expr.operand.kind === 'Member'
+        && !node.expr.operand.computed
+        && node.expr.operand.object.kind === 'This'
+      ) {
+        const prop = node.expr.operand.property;
+        const entry = prop.kind === 'PrivateIdent'
+          ? members.get(prop.name)
+          : prop.kind === 'Ident'
+            ? members.get(`ts:${prop.name}`)
+            : undefined;
+        if (entry?.kind === 'field') {
+          return;
+        }
       }
     }
 
@@ -1033,6 +1095,7 @@ export function check(doc: Doc, service: Service): Problem[] {
     || /\.[cm]js$/i.test(doc.info.relPath || doc.uri)
     || doc.info.imports.length > 0
     || doc.info.exports.length > 0
+    || (doc.info.moduleRefs?.length ?? 0) > 0
     || doc.src.includes('module.exports')
     || doc.src.includes('exports.');
 
@@ -1114,16 +1177,29 @@ export function check(doc: Doc, service: Service): Problem[] {
       checkStmtList(node.body);
     } else if (node.kind === 'SwitchCase') {
       checkStmtList(node.consequent);
-    } else if (node.kind === 'If' && node.test.kind === 'Literal' && node.test.type === 'boolean' && node.test.raw === 'false') {
-      if (node.consequent.kind !== 'Empty' && !(node.consequent.kind === 'Block' && node.consequent.body.length === 0)) {
-        raw.push({
-          code: 'unreachable',
-          message: 'Unreachable code detected',
-          severity: 'hint',
-          tag: 'unnecessary',
-          start: node.consequent.start,
-          end: node.consequent.end,
-        });
+    } else if (node.kind === 'If' && node.test.kind === 'Literal' && node.test.type === 'boolean') {
+      if (node.test.raw === 'false') {
+        if (node.consequent.kind !== 'Empty' && !(node.consequent.kind === 'Block' && node.consequent.body.length === 0)) {
+          raw.push({
+            code: 'unreachable',
+            message: 'Unreachable code detected',
+            severity: 'hint',
+            tag: 'unnecessary',
+            start: node.consequent.start,
+            end: node.consequent.end,
+          });
+        }
+      } else if (node.test.raw === 'true' && node.alternate) {
+        if (node.alternate.kind !== 'Empty' && !(node.alternate.kind === 'Block' && node.alternate.body.length === 0)) {
+          raw.push({
+            code: 'unreachable',
+            message: 'Unreachable code detected',
+            severity: 'hint',
+            tag: 'unnecessary',
+            start: node.alternate.start,
+            end: node.alternate.end,
+          });
+        }
       }
     } else if (node.kind === 'While' && node.test.kind === 'Literal' && node.test.type === 'boolean' && node.test.raw === 'false') {
       if (node.body.kind !== 'Empty' && !(node.body.kind === 'Block' && node.body.body.length === 0)) {

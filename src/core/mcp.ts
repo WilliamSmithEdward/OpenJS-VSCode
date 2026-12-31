@@ -1797,6 +1797,12 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           entry.reExportedNames.push(exp.local === exp.exported ? exp.exported : `${exp.local} as ${exp.exported}`);
           if (!exp.isType) entry.isTypeOnly = false;
         }
+        if (doc.info.moduleRefs) {
+          for (const ref of doc.info.moduleRefs) {
+            const entry = ensureSpec(ref.specifier);
+            entry.isTypeOnly = false;
+          }
+        }
 
         const imports = [...bySpec.entries()].map(([specifier, meta]) => {
           const resolved = host.index.resolveModule(doc.info, specifier)[0];
@@ -1823,6 +1829,13 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           for (const exp of candidate.exports) {
             if (exp.specifier && host.index.resolveModule(candidate, exp.specifier).some((t) => t.uri === doc.uri)) {
               matchingSpecs.add(exp.specifier);
+            }
+          }
+          if (candidate.moduleRefs) {
+            for (const ref of candidate.moduleRefs) {
+              if (host.index.resolveModule(candidate, ref.specifier).some((t) => t.uri === doc.uri)) {
+                matchingSpecs.add(ref.specifier);
+              }
             }
           }
           if (matchingSpecs.size > 0) {
@@ -2028,6 +2041,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           includeExports: { type: 'boolean', description: 'Include unused exported symbols with 0 external references (default true).' },
           includeFiles: { type: 'boolean', description: 'Include unreferenced/orphan workspace files (default true when file is omitted).' },
           includeLocal: { type: 'boolean', description: 'Include single-file unused imports, variables, declarations, private members, and unreachable code (default true).' },
+          ignoreTests: { type: 'boolean', description: 'Ignore imports from test files so exports and files used only in tests are surfaced with usedOnlyInTests: true (default false).' },
           limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum findings per category (default 100, max 500).' },
         },
         additionalProperties: false,
@@ -2046,6 +2060,7 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           includeExports: args.includeExports !== false,
           includeFiles: args.includeFiles !== false,
           includeLocal: args.includeLocal !== false,
+          ignoreTests: args.ignoreTests === true,
           limit: clampLimit(args.limit, 100, 500),
           signal,
         });
