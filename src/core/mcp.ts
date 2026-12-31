@@ -34,6 +34,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const KEEP_ALIVE_TIMEOUT_MS = 15_000;
 const MAX_SESSIONS = 128;
 const MAX_BATCH_SIZE = 32;
+const MAX_IN_FLIGHT = 16;
 
 const STRUCTURED_CONTENT_VERSIONS = new Set<string>(['2025-11-25', '2025-06-18']);
 const VALID_SEVERITIES = new Set<ProblemSeverity>(['error', 'warning', 'information', 'hint']);
@@ -118,6 +119,8 @@ interface JsonRpcRequest {
   id?: string | number | null;
   method?: unknown;
   params?: unknown;
+  result?: unknown;
+  error?: unknown;
 }
 
 interface JsonRpcResponse {
@@ -197,10 +200,21 @@ export class McpServer {
     inputSchema: Record<string, unknown>;
     annotations: McpToolAnnotations;
   }>;
+  private readonly legacyToolListPayload: Array<{
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    annotations: McpToolAnnotations;
+  }>;
   private readonly version: string;
   private readonly log?: (line: string) => void;
   private readonly sessions = new Map<string, string>();
+  private inFlight = 0;
   private disposed = false;
+
+  get listening(): boolean {
+    return !this.disposed && this.server.listening;
+  }
 
   private constructor(
     server: http.Server,
@@ -218,6 +232,12 @@ export class McpServer {
     this.toolListPayload = options.tools.map((t) => ({
       name: t.name,
       title: t.title,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      annotations: t.annotations,
+    }));
+    this.legacyToolListPayload = options.tools.map((t) => ({
+      name: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
       annotations: t.annotations,
@@ -275,53 +295,104 @@ export class McpServer {
   private isAllowedHost(hostHeader: string | undefined): boolean {
     if (!hostHeader) return false;
     const normalized = hostHeader.trim().toLowerCase();
-    return normalized === `127.0.0.1:${this.port}` || normalized === `localhost:${this.port}`;
+    return normalized === `127.0.0.1:${this.port}`
+      || normalized === '127.0.0.1'
+      || normalized === `localhost:${this.port}`
+      || normalized === 'localhost'
+      || normalized === `[::1]:${this.port}`
+      || normalized === '[::1]';
   }
 
-  private isAllowedOrigin(originHeader: string | undefined): boolean {
-    if (!originHeader) return true;
+  private resolveAllowedOrigin(originHeader: string | undefined): { allowed: boolean; corsOrigin?: string } {
+    if (!originHeader) return { allowed: true };
+    if (originHeader === 'null') return { allowed: true, corsOrigin: 'null' };
     try {
       const parsed = new URL(originHeader);
-      return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-        && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      const port = /^\d{1,5}$/.test(parsed.port) ? `:${parsed.port}` : '';
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const proto = parsed.protocol === 'https:' ? 'https:' : 'http:';
+        const host = parsed.hostname.toLowerCase();
+        if (host === '127.0.0.1') return { allowed: true, corsOrigin: `${proto}//127.0.0.1${port}` };
+        if (host === 'localhost') return { allowed: true, corsOrigin: `${proto}//localhost${port}` };
+        if (host === '[::1]' || host === '::1') return { allowed: true, corsOrigin: `${proto}//[::1]${port}` };
+        return { allowed: false };
+      }
+      if (parsed.protocol === 'vscode-file:' || parsed.protocol === 'vscode-webview:') {
+        const proto = parsed.protocol === 'vscode-file:' ? 'vscode-file:' : 'vscode-webview:';
+        if (/^[a-z0-9._-]+$/i.test(parsed.hostname)) {
+          return { allowed: true, corsOrigin: `${proto}//${parsed.hostname}${port}` };
+        }
+      }
+      return { allowed: false };
     } catch {
-      return false;
+      return { allowed: false };
     }
   }
 
   private isAuthorized(authHeader: string | undefined): boolean {
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-    return tokensMatch(this.token, authHeader.slice('Bearer '.length));
+    if (!authHeader) return false;
+    const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+    if (!match) return false;
+    return tokensMatch(this.token, match[1]);
   }
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
+    const method = (req.method ?? '').toUpperCase();
+    const requestPath = (req.url ?? '/').split('?', 1)[0];
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
 
     if (!this.isAllowedHost(req.headers.host)) {
+      this.log?.(`[mcp] Rejected ${method} ${requestPath}: 403 forbidden host (${String(req.headers.host ?? '')})`);
       res.statusCode = 403;
       res.end('Forbidden host');
       return;
     }
-    if (!this.isAllowedOrigin(typeof req.headers.origin === 'string' ? req.headers.origin : undefined)) {
+    const originCheck = this.resolveAllowedOrigin(originHeader);
+    if (!originCheck.allowed) {
+      this.log?.(`[mcp] Rejected ${method} ${requestPath}: 403 forbidden origin (${String(originHeader ?? '')})`);
       res.statusCode = 403;
       res.end('Forbidden origin');
       return;
     }
+    if (originCheck.corsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', originCheck.corsOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version');
+    }
+
+    if (requestPath !== MCP_ENDPOINT_PATH && requestPath !== `${MCP_ENDPOINT_PATH}/`) {
+      this.log?.(`[mcp] Rejected ${method} ${requestPath}: 404 not found`);
+      res.statusCode = 404;
+      res.end('Not found');
+      return;
+    }
+
+    if (method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.setHeader('Access-Control-Allow-Methods', 'POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version');
+      res.end();
+      return;
+    }
+
+    if (method === 'GET') {
+      // Streamable HTTP servers without server-initiated notifications return 405 on GET
+      // before auth checks so clients probing GET without auth headers do not enter OAuth retries.
+      res.statusCode = 405;
+      res.setHeader('Allow', 'POST, DELETE, OPTIONS');
+      res.end('Method Not Allowed');
+      return;
+    }
+
     if (!this.isAuthorized(req.headers.authorization)) {
+      this.log?.(`[mcp] Rejected ${method} ${requestPath}: 401 unauthorized`);
       res.statusCode = 401;
       res.setHeader('WWW-Authenticate', 'Bearer');
       res.end('Unauthorized');
       return;
     }
 
-    const requestPath = (req.url ?? '/').split('?', 1)[0];
-    if (requestPath !== MCP_ENDPOINT_PATH) {
-      res.statusCode = 404;
-      res.end('Not found');
-      return;
-    }
-
-    const method = (req.method ?? '').toUpperCase();
     if (method === 'DELETE') {
       const sessionId = typeof req.headers['mcp-session-id'] === 'string'
         ? req.headers['mcp-session-id']
@@ -332,10 +403,42 @@ export class McpServer {
       return;
     }
     if (method !== 'POST') {
-      // Streamable HTTP servers without server-initiated notifications return 405 on GET.
       res.statusCode = 405;
-      res.setHeader('Allow', 'POST, DELETE');
+      res.setHeader('Allow', 'POST, DELETE, OPTIONS');
       res.end('Method Not Allowed');
+      return;
+    }
+
+    const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+    const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
+    if (mediaType && mediaType !== 'application/json') {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 415 unsupported media type (${mediaType})`);
+      res.statusCode = 415;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(rpcError(null, -32600, 'Unsupported Media Type: expected application/json')));
+      return;
+    }
+
+    const contentLengthHeader = req.headers['content-length'];
+    if (typeof contentLengthHeader === 'string') {
+      const declaredLength = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+        this.log?.(`[mcp] Rejected POST ${requestPath}: 413 declared Content-Length ${declaredLength}`);
+        res.statusCode = 413;
+        res.setHeader('Connection', 'close');
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(rpcError(null, -32700, 'Request body too large')));
+        req.resume();
+        return;
+      }
+    }
+
+    if (this.inFlight >= MAX_IN_FLIGHT) {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 429 too many concurrent requests`);
+      res.statusCode = 429;
+      res.setHeader('Retry-After', '1');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(rpcError(null, -32000, 'Too many concurrent requests')));
       return;
     }
 
@@ -345,7 +448,9 @@ export class McpServer {
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode === 413 ? 413 : 400;
       const message = status === 413 ? 'Request body too large' : 'Failed to read request body';
+      this.log?.(`[mcp] Rejected POST ${requestPath}: ${status} ${message}`);
       res.statusCode = status;
+      if (status === 413) res.setHeader('Connection', 'close');
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32700, message)));
       return;
@@ -355,6 +460,7 @@ export class McpServer {
     try {
       parsed = JSON.parse(rawBody);
     } catch {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 400 parse error`);
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32700, 'Parse error')));
@@ -367,12 +473,14 @@ export class McpServer {
         ? [parsed as JsonRpcRequest]
         : [];
     if (messages.length === 0) {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 400 empty/invalid request`);
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32600, 'Invalid Request')));
       return;
     }
     if (Array.isArray(parsed) && messages.length > MAX_BATCH_SIZE) {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 400 batch size ${messages.length} exceeds ${MAX_BATCH_SIZE}`);
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32600, `Batch size exceeds maximum of ${MAX_BATCH_SIZE}`)));
@@ -391,12 +499,14 @@ export class McpServer {
       && !isInitialize
       && !(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(headerProtocolVersion)
     ) {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 400 unsupported MCP-Protocol-Version ${headerProtocolVersion}`);
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32600, `Unsupported MCP-Protocol-Version: ${headerProtocolVersion}`)));
       return;
     }
     if (incomingSessionId && !isInitialize && !this.sessions.has(incomingSessionId)) {
+      this.log?.(`[mcp] Rejected POST ${requestPath}: 404 unknown session`);
       res.statusCode = 404;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(rpcError(null, -32000, 'Unknown MCP session')));
@@ -407,8 +517,10 @@ export class McpServer {
     const onClose = (): void => {
       if (!res.writableEnded) abortController.abort();
     };
+    req.once('aborted', onClose);
     res.once('close', onClose);
 
+    this.inFlight++;
     let createdSessionId: string | undefined;
     let negotiatedVersion: string | undefined = (incomingSessionId ? this.sessions.get(incomingSessionId) : undefined)
       ?? headerProtocolVersion;
@@ -421,6 +533,8 @@ export class McpServer {
         if (outcome.response) responses.push(outcome.response);
       }
     } finally {
+      this.inFlight--;
+      req.removeListener('aborted', onClose);
       res.removeListener('close', onClose);
     }
 
@@ -457,7 +571,15 @@ export class McpServer {
     const hasId = msg.id !== undefined;
     const id = hasId ? (msg.id ?? null) : null;
 
-    if (msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    if (msg.jsonrpc !== '2.0') {
+      return hasId ? { response: rpcError(id, -32600, 'Invalid Request') } : {};
+    }
+
+    // Client-sent JSON-RPC responses (e.g. response to ping/sampling) have no `method` and expect 202 Accepted.
+    if (msg.method === undefined && ('result' in msg || 'error' in msg)) {
+      return {};
+    }
+    if (typeof msg.method !== 'string') {
       return hasId ? { response: rpcError(id, -32600, 'Invalid Request') } : {};
     }
 
@@ -472,13 +594,17 @@ export class McpServer {
         const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
         const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
           ? requested
-          : DEFAULT_PROTOCOL_VERSION;
+          : requested > SUPPORTED_PROTOCOL_VERSIONS[0]
+            ? SUPPORTED_PROTOCOL_VERSIONS[0]
+            : DEFAULT_PROTOCOL_VERSION;
         const sessionId = randomBytes(16).toString('hex');
         if (this.sessions.size >= MAX_SESSIONS) {
           const oldest = this.sessions.keys().next().value;
           if (oldest !== undefined) this.sessions.delete(oldest);
         }
         this.sessions.set(sessionId, protocolVersion);
+        this.log?.(`[mcp] Initialized session ${sessionId.slice(0, 8)} (protocol ${protocolVersion})`);
+        const supportsTitle = STRUCTURED_CONTENT_VERSIONS.has(protocolVersion);
         return {
           sessionId,
           protocolVersion,
@@ -492,7 +618,7 @@ export class McpServer {
               },
               serverInfo: {
                 name: 'openjs',
-                title: 'OpenJS',
+                ...(supportsTitle ? { title: 'OpenJS' } : {}),
                 version: this.version,
               },
               instructions: SERVER_INSTRUCTIONS,
@@ -504,8 +630,18 @@ export class McpServer {
       case 'ping':
         return { response: { jsonrpc: '2.0', id, result: {} } };
 
-      case 'tools/list':
-        return { response: { jsonrpc: '2.0', id, result: { tools: this.toolListPayload } } };
+      case 'tools/list': {
+        const supportsTitle = !sessionProtocolVersion || STRUCTURED_CONTENT_VERSIONS.has(sessionProtocolVersion);
+        return {
+          response: {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              tools: supportsTitle ? this.toolListPayload : this.legacyToolListPayload,
+            },
+          },
+        };
+      }
 
       case 'tools/call':
         return { response: await this.handleToolCall(id, msg.params, signal, sessionProtocolVersion) };

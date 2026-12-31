@@ -519,4 +519,103 @@ describe('McpServer & OpenJS MCP tools', () => {
     const ambig = await tools.get('openjs_symbol_info')!.invoke({ symbol: 'greet' }, signal);
     expect((ambig.structuredContent as any).otherMatches.length).toBeGreaterThanOrEqual(1);
   });
+
+  it('handles VS Code origins, CORS preflight, GET 405 without auth, 415/413, 202 client responses, and version-gated titles', async () => {
+    const { server } = await startFixtureServer('ES2022');
+    expect(server.listening).toBe(true);
+
+    // GET /mcp without Authorization returns 405 (avoids OAuth retry loops)
+    const getNoAuth = await httpRequest(server.port, 'GET', MCP_ENDPOINT_PATH, {
+      Host: `127.0.0.1:${server.port}`,
+    });
+    expect(getNoAuth.status).toBe(405);
+
+    // OPTIONS CORS preflight with vscode-file origin succeeds without auth
+    const optRes = await httpRequest(server.port, 'OPTIONS', MCP_ENDPOINT_PATH, {
+      Host: `127.0.0.1:${server.port}`,
+      Origin: 'vscode-file://vscode-app',
+    });
+    expect(optRes.status).toBe(204);
+    expect(optRes.headers['access-control-allow-origin']).toBe('vscode-file://vscode-app');
+
+    // Non-JSON Content-Type rejected with 415
+    const badCt = await httpRequest(server.port, 'POST', MCP_ENDPOINT_PATH, {
+      Host: `127.0.0.1:${server.port}`,
+      Authorization: `bearer ${server.token}`,
+      'Content-Type': 'text/plain',
+    }, 'hello');
+    expect(badCt.status).toBe(415);
+
+    // Oversized Content-Length rejected with 413 + Connection: close
+    const hugeRes = await httpRequest(server.port, 'POST', MCP_ENDPOINT_PATH, {
+      Host: `127.0.0.1:${server.port}`,
+      Authorization: `Bearer ${server.token}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(10 * 1024 * 1024),
+    });
+    expect(hugeRes.status).toBe(413);
+    expect(hugeRes.headers.connection).toBe('close');
+
+    // Trailing slash + lowercase bearer + future protocol negotiates latest supported (2025-11-25)
+    const initFuture = await httpRequest(
+      server.port,
+      'POST',
+      `${MCP_ENDPOINT_PATH}/`,
+      {
+        Host: '127.0.0.1',
+        Origin: 'vscode-file://vscode-app',
+        Authorization: `bearer ${server.token}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-06-01' } }),
+    );
+    expect(initFuture.status).toBe(200);
+    const futureBody = JSON.parse(initFuture.body);
+    expect(futureBody.result.protocolVersion).toBe('2025-11-25');
+    expect(futureBody.result.serverInfo.title).toBe('OpenJS');
+
+    // Client-sent JSON-RPC response returns 202 Accepted
+    const sid = String(initFuture.headers['mcp-session-id']);
+    const clientReply = await httpRequest(
+      server.port,
+      'POST',
+      MCP_ENDPOINT_PATH,
+      {
+        Host: `127.0.0.1:${server.port}`,
+        Authorization: `Bearer ${server.token}`,
+        'Mcp-Session-Id': sid,
+        'Content-Type': 'application/json',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 9, result: {} }),
+    );
+    expect(clientReply.status).toBe(202);
+
+    // Older protocol (2025-03-26) omits title in serverInfo and tools/list
+    const initOld = await httpRequest(
+      server.port,
+      'POST',
+      MCP_ENDPOINT_PATH,
+      {
+        Host: `127.0.0.1:${server.port}`,
+        Authorization: `Bearer ${server.token}`,
+        'Content-Type': 'application/json',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    );
+    const oldSid = String(initOld.headers['mcp-session-id']);
+    expect(JSON.parse(initOld.body).result.serverInfo.title).toBeUndefined();
+    const oldTools = await httpRequest(
+      server.port,
+      'POST',
+      MCP_ENDPOINT_PATH,
+      {
+        Host: `127.0.0.1:${server.port}`,
+        Authorization: `Bearer ${server.token}`,
+        'Mcp-Session-Id': oldSid,
+        'Content-Type': 'application/json',
+      },
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    );
+    expect(JSON.parse(oldTools.body).result.tools[0].title).toBeUndefined();
+  });
 });

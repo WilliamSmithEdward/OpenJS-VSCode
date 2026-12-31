@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- **MCP Startup, Discovery & Transport Reliability**: Activate on `onStartupFinished` (and `workspaceContains` JS/TS globs) so OpenJS appears immediately under **Customizations -> MCP Servers** and replaces any cached ephemeral port before VS Code Agent Host forwarders (Copilot CLI, Claude, Codex) send `initialize`; refresh the live `McpHttpServerDefinition` port and bearer token inside `resolveMcpServerDefinition()` using a per-instance cache nonce (`${version}+${port}`) and `listening` check; and restrict `openjs.mcp.enabled` in untrusted workspaces.
+- **Streamable HTTP Hardening & Client Compatibility**: Allow VS Code / Electron origins (`vscode-file:`, `vscode-webview:`, `null`) and loopback IPv6/port-omitted `Host` headers while blocking external web origins; handle CORS `OPTIONS` preflights (`204`), return `405` on `GET /mcp` cleanly without triggering OAuth retry loops, accept `/mcp/` trailing slashes and case-insensitive `Bearer` schemes, enforce `415` on non-JSON `POST`, `413` with `Connection: close` on oversized `Content-Length` and streams, `429` concurrency capping, `202` for client-sent JSON-RPC responses, `req` + `res` disconnect cancellation, protocol-version-aware `title` fields, and token-free HTTP diagnostics in **Output -> OpenJS**.
+- **Quiet Non-JS Workspaces**: Defer status bar visibility, `node -v` probing, and the built-in JS/TS language-features notice when no JS/TS files are open or indexed in the workspace.
+
 ## 1.4.0
 
 - **Built-in MCP Server**: Added a zero-dependency in-process loopback Streamable HTTP MCP server (`127.0.0.1`, MCP `2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05`) registered via VS Code's native `mcpServerDefinitionProviders` API (`openjs.mcp`, VS Code 1.101+, feature-detected for 1.95+ compatibility) with per-session bearer-token auth, strict `Host` and `Origin` validation, `Mcp-Session-Id` / `MCP-Protocol-Version` handling, MCP tool annotations (`readOnlyHint: true`), `instructions`, `structuredContent`, and an `openjs.mcp.enabled` toggle in VS Code Settings and the OpenJS Settings page.

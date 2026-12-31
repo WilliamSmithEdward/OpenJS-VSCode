@@ -10,7 +10,7 @@ import { registerProviders, registerTodos } from './providers';
 import { registerSettingsPage } from './settings';
 import { registerTesting } from './testing';
 import { registerTools } from './tools';
-import { Workspace } from './workspace';
+import { isJsTsDocument, Workspace } from './workspace';
 
 /** Typed API exposed for the VS Code host integration test suite. */
 export interface OpenJsApi {
@@ -57,7 +57,15 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
 
   const builtinActive = Boolean(vscode.extensions.getExtension('vscode.typescript-language-features'));
   void vscode.commands.executeCommand('setContext', 'openjs.builtinDisabled', !builtinActive);
-  if (builtinActive && !context.globalState.get<boolean>('openjs.dismissBuiltinNotice', false)) {
+  let builtinNoticeShown = false;
+  const maybeShowBuiltinNotice = (): void => {
+    if (builtinNoticeShown || !builtinActive || context.globalState.get<boolean>('openjs.dismissBuiltinNotice', false)) {
+      return;
+    }
+    if (workspace.counts().files === 0 && !vscode.workspace.textDocuments.some(isJsTsDocument)) {
+      return;
+    }
+    builtinNoticeShown = true;
     const disable = vscode.l10n.t('Disable Built-in Features');
     const dismiss = vscode.l10n.t("Don't Show Again");
     void vscode.window.showInformationMessage(
@@ -71,9 +79,14 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
         void context.globalState.update('openjs.dismissBuiltinNotice', true);
       }
     });
-  }
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (isJsTsDocument(doc)) maybeShowBuiltinNotice();
+    }),
+  );
 
-  void workspace.scan();
+  void workspace.scan().then(() => maybeShowBuiltinNotice());
 
   return {
     ready: () => workspace.ready,
