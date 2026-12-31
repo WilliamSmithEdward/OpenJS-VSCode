@@ -3,8 +3,8 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
-import type { Problem } from './checks';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type EnumDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type InterfaceDecl, type MethodDef, type Span, type TypeAliasDecl, type VarDecl } from './ast';
+import { isPureExpr, type Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
 export interface CoreEdit {
@@ -114,7 +114,7 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       }
       const pPath = pathAt(doc.program, p.start);
       const decl = [...pPath].reverse().find((n): n is VarDecl => n.kind === 'VarDecl' && n.decls.length === 1);
-      if (decl) {
+      if (decl && isPureExpr(decl.decls[0].init)) {
         const lineStartDel = doc.src.lastIndexOf('\n', decl.start) + 1;
         const lineEndDel = doc.src.indexOf('\n', decl.end);
         const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : decl.end;
@@ -122,6 +122,54 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
           title: `Remove unused variable '${name}'`,
           kind: 'quickfix',
           edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+        });
+      }
+    }
+    if (p.code === 'unused-declaration') {
+      const name = doc.src.slice(p.start, p.end);
+      if (name && !name.startsWith('_')) {
+        out.push({
+          title: `Prefix '${name}' with '_'`,
+          kind: 'quickfix',
+          edits: [{ start: p.start, end: p.end, text: `_${name}` }],
+        });
+      }
+      const pPath = pathAt(doc.program, p.start);
+      const decl = [...pPath].reverse().find(
+        (n): n is FunctionDecl | ClassDecl | InterfaceDecl | TypeAliasDecl | EnumDecl =>
+          n.kind === 'FunctionDecl'
+          || n.kind === 'ClassDecl'
+          || n.kind === 'InterfaceDecl'
+          || n.kind === 'TypeAliasDecl'
+          || n.kind === 'EnumDecl',
+      );
+      if (decl) {
+        const lineStartDel = doc.src.lastIndexOf('\n', decl.start) + 1;
+        const lineEndDel = doc.src.indexOf('\n', decl.end);
+        const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : decl.end;
+        out.push({
+          title: `Remove unused declaration '${name}'`,
+          kind: 'quickfix',
+          edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+          isPreferred: true,
+        });
+      }
+    }
+    if (p.code === 'unused-private-member') {
+      const name = doc.src.slice(p.start, p.end);
+      const pPath = pathAt(doc.program, p.start);
+      const member = [...pPath].reverse().find(
+        (n): n is FieldDef | MethodDef => n.kind === 'FieldDef' || n.kind === 'MethodDef',
+      );
+      if (member && (member.kind === 'MethodDef' ? member.methodKind !== 'constructor' : isPureExpr(member.init))) {
+        const lineStartDel = doc.src.lastIndexOf('\n', member.start) + 1;
+        const lineEndDel = doc.src.indexOf('\n', member.end);
+        const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : member.end;
+        out.push({
+          title: `Remove unused private member '${name}'`,
+          kind: 'quickfix',
+          edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+          isPreferred: true,
         });
       }
     }

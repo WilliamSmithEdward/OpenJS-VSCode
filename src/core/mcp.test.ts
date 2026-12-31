@@ -276,14 +276,14 @@ describe('McpServer & OpenJS MCP tools', () => {
     expect(afterDel.status).toBe(404);
   });
 
-  it('lists all 11 read-only tools with annotations and executes each end-to-end', async () => {
+  it('lists all 12 read-only tools with annotations and executes each end-to-end', async () => {
     const { rpc } = await startFixtureServer('ES2022');
     const init = await rpc('initialize', { protocolVersion: '2025-06-18' });
     const sessionId = String(init.headers['mcp-session-id']);
 
     const list = await rpc('tools/list', {}, sessionId);
     const tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> = list.json.result.tools;
-    expect(tools).toHaveLength(11);
+    expect(tools).toHaveLength(12);
     for (const t of tools) {
       expect(t.annotations.readOnlyHint).toBe(true);
       expect(t.annotations.destructiveHint).toBe(false);
@@ -377,6 +377,10 @@ describe('McpServer & OpenJS MCP tools', () => {
       arguments: { symbol: 'LoudGreeter', newName: 'class' },
     }, sessionId);
     expect(badRename.json.result.isError).toBe(true);
+
+    // 12. find_unused (detects unusedHelper export, unused.ts orphan? unused.ts IS imported by app.ts, unused import in app.ts)
+    const unusedRes = await callTool('openjs_find_unused');
+    expect(unusedRes.localIssues.some((i: any) => i.code === 'unused-import' && i.file === 'src/app.ts')).toBe(true);
   });
 
   it('hardens batch size, protocol version structuredContent, line snapping, hierarchy depth, and cancellation', async () => {

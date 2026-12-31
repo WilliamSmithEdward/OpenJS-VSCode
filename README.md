@@ -29,7 +29,8 @@ dependencies, no account, no telemetry, and no paid tier.
 - **Diagnostics & Refactorings**: ES2025 + TypeScript + JSX/TSX + `.d.ts`
   syntax and compile-time checks, ES target version checks (`tsconfig.json`
   `target` or `openjs.js.target`), conservative semantic diagnostics
-  (`unused-import`, `unused-variable`, `unreachable`, `duplicate-key`,
+  (`unused-import`, `unused-variable`, `unused-declaration`,
+  `unused-private-member`, `unreachable`, `duplicate-key`,
   `self-compare`, `deprecated`, `too-few-arguments`, `too-many-arguments` with
   `// openjs-ignore` and per-rule severity overrides), Organize Imports, Fix
   All, Auto-Import, Generate JSDoc, Generate Constructor, Implement Interface
@@ -57,11 +58,12 @@ dependencies, no account, no telemetry, and no paid tier.
   environment variable key extraction.
 - **Built-in MCP Server**: Zero-dependency loopback Streamable HTTP MCP server
   (`vscode.lm.registerMcpServerDefinitionProvider`, VS Code 1.101+) exposing
-  11 read-only code intelligence tools (workspace summary, symbol search and
+  12 read-only code intelligence tools (workspace summary, symbol search and
   file outline, symbol info/JSDoc, definitions/overrides/implementations,
   cross-file references, live diagnostics, call hierarchy, type hierarchy,
-  module graph, test discovery, and dry-run rename preview) directly from the
-  live workspace index. Controlled by `openjs.mcp.enabled`.
+  module graph, test discovery, dry-run rename preview, and workspace
+  unused/dead-code analysis) directly from the live workspace index. Controlled
+  by `openjs.mcp.enabled`.
 
 ## Performance
 

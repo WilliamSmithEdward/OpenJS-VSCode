@@ -16,6 +16,8 @@ type ControlType = 'boolean' | 'string' | 'number' | 'enum' | 'stringArray' | 's
 const DIAGNOSTIC_CODES = [
   'unused-import',
   'unused-variable',
+  'unused-declaration',
+  'unused-private-member',
   'unreachable',
   'duplicate-key',
   'duplicate-case',
@@ -164,7 +166,7 @@ export const SECTIONS: Section[] = [
     title: 'MCP Server',
     subtitle: 'Expose live read-only OpenJS code intelligence to AI agents over loopback Streamable HTTP.',
     items: [
-      { key: 'mcp.enabled', label: 'Enable MCP Server', description: 'Expose definitions, references, symbols, types, hierarchies, module graph, diagnostics, tests, and rename preview to MCP-capable agents in VS Code.', type: 'boolean', defaultValue: true },
+      { key: 'mcp.enabled', label: 'Enable MCP Server', description: 'Expose definitions, references, symbols, types, hierarchies, module graph, diagnostics, tests, rename preview, and dead-code analysis to MCP-capable agents in VS Code.', type: 'boolean', defaultValue: true },
     ],
   },
 ];

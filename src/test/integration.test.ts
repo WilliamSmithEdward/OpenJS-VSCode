@@ -201,7 +201,7 @@ suite('OpenJS Integration Suite', () => {
     );
     assert.strictEqual(listRes.status, 200);
     const toolList = JSON.parse(listRes.body).result.tools;
-    assert.strictEqual(toolList.length, 11, 'Expected 11 OpenJS MCP tools');
+    assert.strictEqual(toolList.length, 12, 'Expected 12 OpenJS MCP tools');
 
     // Workspace summary
     const summary = await callTool('openjs_workspace_summary');

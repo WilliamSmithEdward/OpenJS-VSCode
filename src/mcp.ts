@@ -5,11 +5,12 @@
  * Feature-detected at runtime so OpenJS continues to work cleanly on VS Code
  * 1.95 to 1.100 where `McpHttpServerDefinition` is absent.
  */
-import { existsSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { globToRegExp, matchesAny } from './core/glob';
 import { buildOpenJsTools, McpServer, type McpDiagnosticConfig, type McpToolHost } from './core/mcp';
+import { extractPackageEntryPoints } from './core/unused';
 import { isJsTsDocument, type Workspace } from './workspace';
 
 export const OPENJS_MCP_PROVIDER_ID = 'openjs.mcp';
@@ -205,6 +206,19 @@ function createWorkspaceHost(workspace: Workspace): McpToolHost {
     stimulusActionRefs: (controller, method) => workspace.stimulusActionRefs(controller, method),
     stimulusTargetRefs: (controller, targetName) => workspace.stimulusTargetRefs(controller, targetName),
     envKeyNames: () => workspace.envKeyNames(),
+    packageEntryPaths(): readonly string[] {
+      const entries: string[] = [];
+      for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        const pkgPath = join(folder.uri.fsPath, 'package.json');
+        if (!existsSync(pkgPath)) continue;
+        try {
+          entries.push(...extractPackageEntryPoints(readFileSync(pkgPath, 'utf8')));
+        } catch {
+          // ignore unreadable package.json
+        }
+      }
+      return entries;
+    },
   };
 }
 
