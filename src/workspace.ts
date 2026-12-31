@@ -93,7 +93,10 @@ export class Workspace implements vscode.Disposable {
   constructor(private readonly stubsFolder: vscode.Uri, private readonly log: vscode.LogOutputChannel) {
     const watcher = vscode.workspace.createFileSystemWatcher(JS_TS_GLOB);
     const fromDisk = (uri: vscode.Uri): void => {
-      if (!this.open.has(uri.toString()) && this.isIndexable(uri) && !this.excluded(uri)) {
+      const key = uri.toString();
+      const hasLiveDoc = this.open.has(key)
+        || vscode.workspace.textDocuments.some((d) => !d.isClosed && d.uri.toString() === key);
+      if (!hasLiveDoc && this.isIndexable(uri) && !this.excluded(uri)) {
         void this.indexFile(uri, this.maxFileSize(uri)).then((updated) => {
           if (updated) this.changed.fire();
         });
@@ -213,11 +216,14 @@ export class Workspace implements vscode.Disposable {
       watcher.onDidCreate(fromDisk),
       watcher.onDidChange(fromDisk),
       watcher.onDidDelete((uri) => {
-        this.forget(uri.toString());
+        const key = uri.toString();
+        const existed = this.index.files.has(key);
+        this.forget(key);
+        if (existed && !this.indexing) this.declChanged.fire(key);
         this.changed.fire();
       }),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (isJsTsDocument(event.document)) {
+        if (isJsTsDocument(event.document) && this.isIndexable(event.document.uri)) {
           this.stale.add(event.document);
         }
       }),
@@ -227,6 +233,7 @@ export class Workspace implements vscode.Disposable {
         if (this.open.delete(key)) {
           if (document.uri.scheme === 'untitled' || this.excluded(document.uri)) {
             this.forget(key);
+            if (!this.indexing) this.declChanged.fire(key);
             this.changed.fire();
           } else {
             fromDisk(document.uri);
@@ -234,12 +241,16 @@ export class Workspace implements vscode.Disposable {
         }
       }),
       vscode.workspace.onDidDeleteFiles((event) => {
-        for (const uri of event.files) this.forgetPrefix(uri.toString());
+        for (const uri of event.files) {
+          this.forgetPrefix(uri.toString());
+          if (!this.indexing) this.declChanged.fire(uri.toString());
+        }
         this.changed.fire();
       }),
       vscode.workspace.onDidRenameFiles((event) => {
         for (const { oldUri, newUri } of event.files) {
           this.forgetPrefix(oldUri.toString());
+          if (!this.indexing) this.declChanged.fire(oldUri.toString());
           if (JS_TS_RE.test(newUri.path)) fromDisk(newUri);
           else if (!this.excluded(newUri)) {
             created.add(newUri.toString());
@@ -387,6 +398,12 @@ export class Workspace implements vscode.Disposable {
     this.flush();
     const open = this.open.get(uri);
     if (open) return open.doc;
+    const live = vscode.workspace.textDocuments.find((d) => !d.isClosed && d.uri.toString() === uri);
+    if (live) {
+      const src = live.getText();
+      const limit = Math.max(this.maxFileSize(live.uri) * 4, 4_000_000);
+      return src.length <= limit ? { src } : undefined;
+    }
     try {
       const parsed = vscode.Uri.parse(uri);
       const bytes = parsed.scheme === 'file' ? await readFile(parsed.fsPath) : await vscode.workspace.fs.readFile(parsed);
@@ -402,6 +419,8 @@ export class Workspace implements vscode.Disposable {
     this.flush();
     const open = this.open.get(uri);
     if (open) return open.doc;
+    const live = vscode.workspace.textDocuments.find((d) => !d.isClosed && d.uri.toString() === uri);
+    if (live) return this.doc(live);
     const text = await this.textAt(uri);
     if (!text) return undefined;
     const parsed = vscode.Uri.parse(uri);
@@ -458,11 +477,16 @@ export class Workspace implements vscode.Disposable {
       const modKey = moduleKeyOverride ?? normalizeModulePath(rel);
       const doc = openDoc(key, src, rel, modKey);
       if (this.reads.get(key) !== token) return false;
+      const prev = !isStub ? this.index.files.get(key) : undefined;
+      const prevSig = prev ? declarationFingerprint(prev) : undefined;
       this.index.set(doc.info);
       if (isStub) {
         this.stubs.add(key);
       } else {
         this.words.set(key, wordFilter(src));
+        if (!this.indexing && prevSig !== declarationFingerprint(doc.info)) {
+          this.declChanged.fire(key);
+        }
       }
       return true;
     } catch (err) {
@@ -470,6 +494,7 @@ export class Workspace implements vscode.Disposable {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
         const existed = this.index.files.has(key);
         this.forget(key);
+        if (existed && !this.indexing) this.declChanged.fire(key);
         return existed;
       }
       return false;
