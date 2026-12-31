@@ -108,6 +108,7 @@ export class Workspace implements vscode.Disposable {
     const reloadConfig = (): void => {
       void this.loadProjectConfig().then(() => {
         this.pruneExcluded();
+        if (!this.indexing) this.declChanged.fire('');
         this.changed.fire();
       });
     };
@@ -656,7 +657,7 @@ export class Workspace implements vscode.Disposable {
 
       // 3. Open editors win over disk
       for (const doc of vscode.workspace.textDocuments) {
-        if (isJsTsDocument(doc)) this.doc(doc);
+        if (isJsTsDocument(doc) && this.isIndexable(doc.uri)) this.doc(doc);
       }
 
       // 4. Optional `node_modules/@types/*` entry stubs
@@ -681,6 +682,7 @@ export class Workspace implements vscode.Disposable {
       this.indexing = false;
       this.indexed = true;
       this.log.info(`Indexed ${this.index.files.size} files (${this.index.symbolCount} symbols) in ${Date.now() - t0} ms`);
+      this.declChanged.fire('');
       this.changed.fire();
     };
     this.ready = run();

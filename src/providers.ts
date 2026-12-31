@@ -185,7 +185,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
       },
       vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach(refresh)),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (!isJsTsDocument(event.document)) return;
+        if (!isJsTsDocument(event.document) || !workspace.isIndexable(event.document.uri)) return;
         const key = event.document.uri.toString();
         clearTimeout(todoTimers.get(key));
         todoTimers.set(key, setTimeout(() => {

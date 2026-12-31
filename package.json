@@ -685,6 +685,7 @@
             "scope": "resource",
             "enum": [
               "onSave",
+              "onType",
               "never"
             ],
             "default": "onSave",
@@ -703,6 +704,7 @@
             "scope": "resource",
             "enum": [
               "onSave",
+              "onType",
               "never"
             ],
             "default": "onSave",
