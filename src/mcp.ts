@@ -5,12 +5,12 @@
  * Feature-detected at runtime so OpenJS continues to work cleanly on VS Code
  * 1.95 to 1.100 where `McpHttpServerDefinition` is absent.
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { globToRegExp, matchesAny } from './core/glob';
 import { buildOpenJsTools, McpServer, type McpDiagnosticConfig, type McpToolHost } from './core/mcp';
-import { extractPackageEntryPoints } from './core/unused';
+import { extractPackageEntryPoints, extractPackageWorkspaces } from './core/unused';
 import { isJsTsDocument, type Workspace } from './workspace';
 
 export const OPENJS_MCP_PROVIDER_ID = 'openjs.mcp';
@@ -208,13 +208,52 @@ export function createWorkspaceHost(workspace: Workspace): McpToolHost {
     envKeyNames: () => workspace.envKeyNames(),
     packageEntryPaths(): readonly string[] {
       const entries: string[] = [];
+      let subPackagesScanned = 0;
       for (const folder of vscode.workspace.workspaceFolders ?? []) {
-        const pkgPath = join(folder.uri.fsPath, 'package.json');
+        const rootFs = folder.uri.fsPath;
+        const pkgPath = join(rootFs, 'package.json');
         if (!existsSync(pkgPath)) continue;
+        let rootText: string;
         try {
-          entries.push(...extractPackageEntryPoints(readFileSync(pkgPath, 'utf8')));
+          rootText = readFileSync(pkgPath, 'utf8');
         } catch {
-          // ignore unreadable package.json
+          continue;
+        }
+        entries.push(...extractPackageEntryPoints(rootText));
+
+        // Expand monorepo `workspaces` patterns (e.g. `packages/*`, `apps/web`)
+        for (const pat of extractPackageWorkspaces(rootText).slice(0, 50)) {
+          if (subPackagesScanned >= 200) break;
+          if (pat.endsWith('/*') && !pat.slice(0, -2).includes('*')) {
+            const baseRel = pat.slice(0, -2);
+            const parentDir = resolve(rootFs, baseRel);
+            if (!isWithinFolder(rootFs, parentDir) || !existsSync(parentDir)) continue;
+            try {
+              for (const dirent of readdirSync(parentDir, { withFileTypes: true })) {
+                if (subPackagesScanned >= 200) break;
+                if (!dirent.isDirectory() || dirent.name.startsWith('.') || dirent.name === 'node_modules') continue;
+                const subPkg = join(parentDir, dirent.name, 'package.json');
+                if (!existsSync(subPkg) || !isWithinFolder(rootFs, subPkg)) continue;
+                subPackagesScanned++;
+                try {
+                  entries.push(...extractPackageEntryPoints(readFileSync(subPkg, 'utf8'), `${baseRel}/${dirent.name}`));
+                } catch {
+                  // ignore unreadable sub-package package.json
+                }
+              }
+            } catch {
+              // ignore unreadable workspace directory
+            }
+          } else if (!pat.includes('*')) {
+            const subPkg = resolve(rootFs, pat, 'package.json');
+            if (!existsSync(subPkg) || !isWithinFolder(rootFs, subPkg)) continue;
+            subPackagesScanned++;
+            try {
+              entries.push(...extractPackageEntryPoints(readFileSync(subPkg, 'utf8'), pat));
+            } catch {
+              // ignore unreadable sub-package package.json
+            }
+          }
         }
       }
       return entries;

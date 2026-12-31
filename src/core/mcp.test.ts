@@ -378,9 +378,21 @@ describe('McpServer & OpenJS MCP tools', () => {
     }, sessionId);
     expect(badRename.json.result.isError).toBe(true);
 
-    // 12. find_unused (detects unusedHelper export, unused.ts orphan? unused.ts IS imported by app.ts, unused import in app.ts)
+    // 12. find_unused (detects unused-import in app.ts, plus ignoreTests surfaces test-only exports)
     const unusedRes = await callTool('openjs_find_unused');
     expect(unusedRes.localIssues.some((i: any) => i.code === 'unused-import' && i.file === 'src/app.ts')).toBe(true);
+
+    // Exercise ignoreTests on a workspace with a test-only export
+    const testOnlyHost = createFixtureHost({
+      'src/index.ts': "import { prod } from './lib';\nexport const x = prod();\n",
+      'src/lib.ts': 'export function prod() { return 1; }\nexport function onlyInTests() { return 2; }\n',
+      'src/lib.test.ts': "import { onlyInTests } from './lib';\nonlyInTests();\n",
+    });
+    const findUnusedTool = buildOpenJsTools(testOnlyHost).find((t) => t.name === 'openjs_find_unused')!;
+    const defUnused = (await findUnusedTool.invoke({ includeLocal: false }, new AbortController().signal)).structuredContent as any;
+    expect(defUnused.unusedExports.some((e: any) => e.name === 'onlyInTests')).toBe(false);
+    const strictUnused = (await findUnusedTool.invoke({ includeLocal: false, ignoreTests: true }, new AbortController().signal)).structuredContent as any;
+    expect(strictUnused.unusedExports.some((e: any) => e.name === 'onlyInTests' && e.usedOnlyInTests === true)).toBe(true);
   });
 
   it('hardens batch size, protocol version structuredContent, line snapping, hierarchy depth, and cancellation', async () => {

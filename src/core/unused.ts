@@ -93,7 +93,7 @@ function normalizeRel(p: string): string {
 }
 
 /** Extracts relative entry-point paths referenced by `package.json` (`main`, `module`, `bin`, `exports`, `scripts`). */
-export function extractPackageEntryPoints(pkgJsonText: string): string[] {
+export function extractPackageEntryPoints(pkgJsonText: string, prefix = ''): string[] {
   const out = new Set<string>();
   let pkg: Record<string, unknown>;
   try {
@@ -103,16 +103,19 @@ export function extractPackageEntryPoints(pkgJsonText: string): string[] {
   }
   if (!pkg || typeof pkg !== 'object') return [];
 
+  const cleanPrefix = normalizeRel(prefix).replace(/\/+$/, '');
+  const withPrefix = (p: string): string => (cleanPrefix ? `${cleanPrefix}/${p}` : p);
+
   const add = (val: unknown): void => {
     if (typeof val !== 'string') return;
     const norm = normalizeRel(val);
     if (!norm || norm.includes('*')) return;
-    out.add(norm);
+    out.add(withPrefix(norm));
     // Map common compiled outputs (`out/extension.js`, `dist/index.js`) to source counterparts (`src/...`).
     const mapped = norm.replace(/^(?:out|dist|build)\//, 'src/').replace(/\.([cm]?)js$/i, '.$1ts');
-    if (mapped !== norm) out.add(mapped);
+    if (mapped !== norm) out.add(withPrefix(mapped));
     const mappedJs = norm.replace(/^(?:out|dist|build)\//, 'src/');
-    if (mappedJs !== norm) out.add(mappedJs);
+    if (mappedJs !== norm) out.add(withPrefix(mappedJs));
   };
 
   const walkExports = (val: unknown, depth = 0): void => {
@@ -145,6 +148,32 @@ export function extractPackageEntryPoints(pkgJsonText: string): string[] {
     }
   }
   return [...out];
+}
+
+/** Extracts positive workspace directory patterns from `package.json` `workspaces` (array or `{ packages: [...] }`). */
+export function extractPackageWorkspaces(pkgJsonText: string): string[] {
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(pkgJsonText) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  if (!pkg || typeof pkg !== 'object') return [];
+  const raw = Array.isArray(pkg.workspaces)
+    ? pkg.workspaces
+    : (pkg.workspaces && typeof pkg.workspaces === 'object' && Array.isArray((pkg.workspaces as Record<string, unknown>).packages))
+      ? (pkg.workspaces as { packages: unknown[] }).packages
+      : [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.startsWith('!')) continue;
+    const norm = normalizeRel(trimmed).replace(/\/+$/, '');
+    if (!norm || norm.includes('..')) continue;
+    out.push(norm);
+  }
+  return out;
 }
 
 function buildLineStarts(src: string): number[] {

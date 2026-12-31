@@ -3,7 +3,7 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type EnumDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type InterfaceDecl, type MethodDef, type Span, type TypeAliasDecl, type VarDecl, type WhileStmt } from './ast';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type EnumDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type InterfaceDecl, type MethodDef, type NamespaceDecl, type Span, type TypeAliasDecl, type VarDecl, type WhileStmt } from './ast';
 import { isPureExpr, type Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
@@ -156,12 +156,13 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       }
       const pPath = pathAt(doc.program, p.start);
       const decl = [...pPath].reverse().find(
-        (n): n is FunctionDecl | ClassDecl | InterfaceDecl | TypeAliasDecl | EnumDecl =>
+        (n): n is FunctionDecl | ClassDecl | InterfaceDecl | TypeAliasDecl | EnumDecl | NamespaceDecl =>
           n.kind === 'FunctionDecl'
           || n.kind === 'ClassDecl'
           || n.kind === 'InterfaceDecl'
           || n.kind === 'TypeAliasDecl'
-          || n.kind === 'EnumDecl',
+          || n.kind === 'EnumDecl'
+          || n.kind === 'NamespaceDecl',
       );
       if (decl) {
         const del = safeDeleteRange(doc.src, decl.start, decl.end);

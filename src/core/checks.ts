@@ -8,7 +8,7 @@
 import {
   eachChild, walkWithPath,
   type ArrowFunction, type ClassDecl, type ClassExpr, type Expr, type FunctionDecl,
-  type FunctionExpr, type MethodDef, type Node, type Pattern, type Span, type Stmt,
+  type FunctionExpr, type MethodDef, type Node, type Pattern, type Span, type Stmt, type TypeParam,
 } from './ast';
 import type { Doc, Service } from './service';
 
@@ -22,7 +22,14 @@ export interface Problem extends Span {
   tag?: ProblemTag;
 }
 
-type BindingKind = 'import' | 'variable' | 'function' | 'class' | 'interface' | 'type' | 'enum';
+type BindingKind = 'import' | 'variable' | 'function' | 'class' | 'interface' | 'type' | 'enum' | 'namespace';
+
+const GLOBAL_AUGMENT_INTERFACES = new Set([
+  'Window', 'Document', 'GlobalThis', 'Array', 'ReadonlyArray', 'String', 'Number',
+  'Object', 'Function', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Error',
+  'RegExp', 'Date', 'Math', 'JSON', 'Symbol', 'ImportMeta', 'ProcessEnv', 'NodeJS',
+  'HTMLElementTagNameMap', 'WindowEventMap', 'DocumentEventMap',
+]);
 
 interface Binding {
   name: string;
@@ -154,7 +161,7 @@ function markScopeChainUsed(scope: Scope): void {
   }
 }
 
-function containsSwitchBreak(node: Node, insideInnerBreakable = false): boolean {
+function containsDirectBreak(node: Node, insideInnerBreakable = false): boolean {
   if (node.kind === 'Break') {
     return !insideInnerBreakable || Boolean(node.label);
   }
@@ -178,7 +185,7 @@ function containsSwitchBreak(node: Node, insideInnerBreakable = false): boolean 
     || node.kind === 'Switch';
   let found = false;
   eachChild(node, (child) => {
-    if (!found && containsSwitchBreak(child, nextInner)) found = true;
+    if (!found && containsDirectBreak(child, nextInner)) found = true;
   });
   return found;
 }
@@ -197,11 +204,19 @@ function alwaysTerminates(stmt: Stmt): boolean {
     case 'Try':
       if (stmt.finalizer && alwaysTerminates(stmt.finalizer)) return true;
       return alwaysTerminates(stmt.block) && (!stmt.handler || alwaysTerminates(stmt.handler.body));
+    case 'While':
+    case 'DoWhile':
+      return stmt.test.kind === 'Literal'
+        && stmt.test.type === 'boolean'
+        && stmt.test.raw === 'true'
+        && !containsDirectBreak(stmt.body);
+    case 'For':
+      return !stmt.test && !containsDirectBreak(stmt.body);
     case 'Switch': {
       const hasDefault = stmt.cases.some((c) => !c.test);
       if (!hasDefault) return false;
       const stmtTerminatesNoBreak = (s: Stmt): boolean => {
-        if (containsSwitchBreak(s)) return false;
+        if (containsDirectBreak(s)) return false;
         switch (s.kind) {
           case 'Return':
           case 'Throw':
@@ -221,7 +236,7 @@ function alwaysTerminates(stmt: Stmt): boolean {
       };
       const listTerminatesNoBreak = (stmts: readonly Stmt[]): boolean => {
         for (const s of stmts) {
-          if (containsSwitchBreak(s)) return false;
+          if (containsDirectBreak(s)) return false;
           if (stmtTerminatesNoBreak(s)) return true;
         }
         return false;
@@ -580,6 +595,19 @@ export function check(doc: Doc, service: Service): Problem[] {
             });
           }
           return;
+        case 'NamespaceDecl':
+          if (!stmt.declare && stmt.name.kind === 'Ident' && stmt.name.name && stmt.name.name !== 'global') {
+            addBinding(scope, {
+              name: stmt.name.name,
+              kind: 'namespace',
+              start: stmt.name.start,
+              end: stmt.name.end,
+              exported,
+              reads: 0,
+              selfSpan: { start: stmt.start, end: stmt.end },
+            });
+          }
+          return;
         case 'ExportDecl':
           if (stmt.exportKind === 'decl' && stmt.decl && stmt.decl.kind !== 'Ident') {
             hoistDecl(stmt.decl as Stmt, true);
@@ -627,6 +655,55 @@ export function check(doc: Doc, service: Service): Problem[] {
     }
   };
 
+  // Registers parameter names into a scope as pre-read so shadowing hides outer bindings without noisy unused-param hints.
+  const registerParamPattern = (pat: Pattern, targetScope: Scope): void => {
+    switch (pat.kind) {
+      case 'Ident':
+        if (pat.name) {
+          addBinding(targetScope, {
+            name: pat.name,
+            kind: 'variable',
+            start: pat.start,
+            end: pat.end,
+            exported: true,
+            reads: 1,
+          });
+        }
+        return;
+      case 'AssignPattern':
+        registerParamPattern(pat.left, targetScope);
+        return;
+      case 'RestPattern':
+        registerParamPattern(pat.arg, targetScope);
+        return;
+      case 'ArrayPattern':
+        for (const item of pat.items) if (item) registerParamPattern(item, targetScope);
+        return;
+      case 'ObjectPattern':
+        for (const p of pat.props) registerParamPattern(p.value, targetScope);
+        return;
+      default:
+        return;
+    }
+  };
+
+  // Registers generic type parameters into a scope as pre-read so `<T>` shadows outer imports/types of the same name.
+  const registerTypeParams = (typeParams: readonly TypeParam[] | undefined, targetScope: Scope): void => {
+    if (!typeParams) return;
+    for (const tp of typeParams) {
+      if (tp.name.name) {
+        addBinding(targetScope, {
+          name: tp.name.name,
+          kind: 'type',
+          start: tp.name.start,
+          end: tp.name.end,
+          exported: true,
+          reads: 1,
+        });
+      }
+    }
+  };
+
   const visitFunctionLike = (
     fn: FunctionDecl | FunctionExpr | ArrowFunction | MethodDef,
     parentScope: Scope,
@@ -634,39 +711,8 @@ export function check(doc: Doc, service: Service): Problem[] {
     const fnScope = createScope('function', parentScope);
     allScopes.push(fnScope);
 
-    // Register parameter names into fnScope as pre-read (we do not emit false-positive unused-parameter hints).
-    const registerParamPattern = (pat: Pattern): void => {
-      switch (pat.kind) {
-        case 'Ident':
-          if (pat.name) {
-            addBinding(fnScope, {
-              name: pat.name,
-              kind: 'variable',
-              start: pat.start,
-              end: pat.end,
-              exported: true, // parameter shadowing outer scope still hides outer binding, never flagged here
-              reads: 1,
-            });
-          }
-          return;
-        case 'AssignPattern':
-          registerParamPattern(pat.left);
-          return;
-        case 'RestPattern':
-          registerParamPattern(pat.arg);
-          return;
-        case 'ArrayPattern':
-          for (const item of pat.items) if (item) registerParamPattern(item);
-          return;
-        case 'ObjectPattern':
-          for (const p of pat.props) registerParamPattern(p.value);
-          return;
-        default:
-          return;
-      }
-    };
-
     if ('typeParams' in fn && fn.typeParams) {
+      registerTypeParams(fn.typeParams, fnScope);
       for (const tp of fn.typeParams) {
         if (tp.constraint) visitNode(tp.constraint, fnScope);
         if (tp.default) visitNode(tp.default, fnScope);
@@ -674,7 +720,7 @@ export function check(doc: Doc, service: Service): Problem[] {
     }
     for (const p of fn.params) {
       if (p.decorators) for (const d of p.decorators) visitNode(d, parentScope);
-      registerParamPattern(p.pattern);
+      registerParamPattern(p.pattern, fnScope);
       visitPatternExtras(p.pattern, fnScope);
       if (p.type) visitNode(p.type, fnScope);
       if (p.default) visitNode(p.default, fnScope);
@@ -692,32 +738,36 @@ export function check(doc: Doc, service: Service): Problem[] {
 
   const visitClassLike = (cls: ClassDecl | ClassExpr, parentScope: Scope): void => {
     if (cls.decorators) for (const d of cls.decorators) visitNode(d, parentScope);
-    if (cls.typeParams) {
+    let classScope = parentScope;
+    if (cls.typeParams && cls.typeParams.length > 0) {
+      classScope = createScope('block', parentScope);
+      allScopes.push(classScope);
+      registerTypeParams(cls.typeParams, classScope);
       for (const tp of cls.typeParams) {
-        if (tp.constraint) visitNode(tp.constraint, parentScope);
-        if (tp.default) visitNode(tp.default, parentScope);
+        if (tp.constraint) visitNode(tp.constraint, classScope);
+        if (tp.default) visitNode(tp.default, classScope);
       }
     }
-    if (cls.superClass) visitNode(cls.superClass, parentScope);
-    if (cls.superTypeArgs) for (const ta of cls.superTypeArgs) visitNode(ta, parentScope);
-    if (cls.implements) for (const im of cls.implements) visitNode(im, parentScope);
+    if (cls.superClass) visitNode(cls.superClass, classScope);
+    if (cls.superTypeArgs) for (const ta of cls.superTypeArgs) visitNode(ta, classScope);
+    if (cls.implements) for (const im of cls.implements) visitNode(im, classScope);
     for (const m of cls.members) {
       if (m.kind === 'StaticBlock') {
-        const blockScope = createScope('block', parentScope);
+        const blockScope = createScope('block', classScope);
         allScopes.push(blockScope);
         hoistStmtList(m.body, blockScope);
         for (const s of m.body) visitNode(s, blockScope);
       } else if (m.kind === 'IndexSignature') {
-        visitNode(m.type, parentScope);
+        visitNode(m.type, classScope);
       } else if (m.kind === 'FieldDef') {
-        if (m.decorators) for (const d of m.decorators) visitNode(d, parentScope);
-        if (m.computed) visitNode(m.name, parentScope);
-        if (m.type) visitNode(m.type, parentScope);
-        if (m.init) visitNode(m.init, parentScope);
+        if (m.decorators) for (const d of m.decorators) visitNode(d, classScope);
+        if (m.computed) visitNode(m.name, classScope);
+        if (m.type) visitNode(m.type, classScope);
+        if (m.init) visitNode(m.init, classScope);
       } else if (m.kind === 'MethodDef') {
-        if (m.decorators) for (const d of m.decorators) visitNode(d, parentScope);
-        if (m.computed) visitNode(m.name, parentScope);
-        visitFunctionLike(m, parentScope);
+        if (m.decorators) for (const d of m.decorators) visitNode(d, classScope);
+        if (m.computed) visitNode(m.name, classScope);
+        visitFunctionLike(m, classScope);
       }
     }
     checkUnusedPrivateMembers(cls, raw);
@@ -779,16 +829,7 @@ export function check(doc: Doc, service: Service): Problem[] {
           const mScope = createScope('function', scope);
           allScopes.push(mScope);
           for (const p of node.params ?? []) {
-            if (p.pattern.kind === 'Ident' && p.pattern.name) {
-              addBinding(mScope, {
-                name: p.pattern.name,
-                kind: 'variable',
-                start: p.pattern.start,
-                end: p.pattern.end,
-                exported: true,
-                reads: 1,
-              });
-            }
+            registerParamPattern(p.pattern, mScope);
             visitPatternExtras(p.pattern, mScope);
             if (p.type) visitNode(p.type, mScope);
             if (p.default) visitNode(p.default, mScope);
@@ -898,32 +939,42 @@ export function check(doc: Doc, service: Service): Problem[] {
         visitClassLike(node, scope);
         return;
 
-      case 'InterfaceDecl':
+      case 'InterfaceDecl': {
         if (node.declare) return;
-        if (node.typeParams) {
+        let ifaceScope = scope;
+        if (node.typeParams && node.typeParams.length > 0) {
+          ifaceScope = createScope('block', scope);
+          allScopes.push(ifaceScope);
+          registerTypeParams(node.typeParams, ifaceScope);
           for (const tp of node.typeParams) {
-            if (tp.constraint) visitNode(tp.constraint, scope);
-            if (tp.default) visitNode(tp.default, scope);
+            if (tp.constraint) visitNode(tp.constraint, ifaceScope);
+            if (tp.default) visitNode(tp.default, ifaceScope);
           }
         }
-        for (const ext of node.extends) visitNode(ext, scope);
+        for (const ext of node.extends) visitNode(ext, ifaceScope);
         for (const m of node.members) {
-          if (m.params) for (const p of m.params) if (p.type) visitNode(p.type, scope);
-          if (m.type) visitNode(m.type, scope);
-          if (m.returnType) visitNode(m.returnType, scope);
+          if (m.params) for (const p of m.params) if (p.type) visitNode(p.type, ifaceScope);
+          if (m.type) visitNode(m.type, ifaceScope);
+          if (m.returnType) visitNode(m.returnType, ifaceScope);
         }
         return;
+      }
 
-      case 'TypeAliasDecl':
+      case 'TypeAliasDecl': {
         if (node.declare) return;
-        if (node.typeParams) {
+        let aliasScope = scope;
+        if (node.typeParams && node.typeParams.length > 0) {
+          aliasScope = createScope('block', scope);
+          allScopes.push(aliasScope);
+          registerTypeParams(node.typeParams, aliasScope);
           for (const tp of node.typeParams) {
-            if (tp.constraint) visitNode(tp.constraint, scope);
-            if (tp.default) visitNode(tp.default, scope);
+            if (tp.constraint) visitNode(tp.constraint, aliasScope);
+            if (tp.default) visitNode(tp.default, aliasScope);
           }
         }
-        visitNode(node.type, scope);
+        visitNode(node.type, aliasScope);
         return;
+      }
 
       case 'EnumDecl':
         if (node.declare) return;
@@ -1017,16 +1068,7 @@ export function check(doc: Doc, service: Service): Problem[] {
         allScopes.push(catchScope);
         if (node.param) {
           // Catch parameter is intentionally not flagged if unused (classic JS idiom `catch (e) {}`).
-          if (node.param.kind === 'Ident' && node.param.name) {
-            addBinding(catchScope, {
-              name: node.param.name,
-              kind: 'variable',
-              start: node.param.start,
-              end: node.param.end,
-              exported: true,
-              reads: 1,
-            });
-          }
+          registerParamPattern(node.param, catchScope);
           visitPatternExtras(node.param, catchScope);
         }
         if (node.paramType) visitNode(node.paramType, catchScope);
@@ -1091,23 +1133,39 @@ export function check(doc: Doc, service: Service): Problem[] {
     }
   }
 
-  const isModuleFile = doc.isTs
-    || /\.[cm]js$/i.test(doc.info.relPath || doc.uri)
-    || doc.info.imports.length > 0
+  const hasModuleSyntax = doc.info.imports.length > 0
     || doc.info.exports.length > 0
     || (doc.info.moduleRefs?.length ?? 0) > 0
     || doc.src.includes('module.exports')
     || doc.src.includes('exports.');
 
+  const isModuleFile = doc.isTs
+    || /\.[cm]js$/i.test(doc.info.relPath || doc.uri)
+    || hasModuleSyntax;
+
   for (const scope of allScopes) {
     if (scope.hasDynamicLookup) continue;
     for (const list of scope.bindings.values()) {
+      // Declaration merging: if any merged sibling (`interface Foo` + `export class Foo`) is exported, keep all siblings live.
+      if (list.length > 1 && list.some((b) => b.exported)) continue;
       for (const b of list) {
         if (b.kind === 'import' || b.exported || b.reads > 0 || b.name.startsWith('_') || b.restSibling || b.isUsing) {
           continue;
         }
         // In classic non-module `.js` scripts (e.g. `<script>` globals), skip top-level unused declarations.
         if (scope === moduleScope && !isModuleFile && b.kind !== 'variable') {
+          continue;
+        }
+        // In script-mode `.ts` files (no import/export), top-level interfaces matching a global interface augment it.
+        if (
+          scope === moduleScope
+          && !hasModuleSyntax
+          && b.kind === 'interface'
+          && (
+            GLOBAL_AUGMENT_INTERFACES.has(b.name)
+            || service.index.globalCandidates(b.name[0]?.toLowerCase()).some((s) => s.name === b.name)
+          )
+        ) {
           continue;
         }
         if (b.kind === 'variable') {

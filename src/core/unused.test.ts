@@ -5,7 +5,7 @@ import { Index } from './index';
 import { importLinks } from './ranges';
 import { openDoc, Service, type Doc } from './service';
 import { normalizeModulePath } from './tsconfig';
-import { extractPackageEntryPoints, findWorkspaceUnused, type UnusedAnalysisHost } from './unused';
+import { extractPackageEntryPoints, extractPackageWorkspaces, findWorkspaceUnused, type UnusedAnalysisHost } from './unused';
 
 function applyEdits(src: string, edits: readonly CoreEdit[]): string {
   const sorted = [...edits].sort((a, b) => b.start - a.start);
@@ -302,10 +302,93 @@ describe('Scope- & role-aware dead/unused code checks', () => {
       .find((a) => a.title === 'Remove unreachable code')!;
     expect(applyEdits(soloUnreach, act6.edits)).toBe('export function f() {\n  return 1;\n}\n');
   });
+
+  it('prevents generic type params and destructured method/catch params from masking unused outer bindings', () => {
+    const src = [
+      "import { T, K, V, x, message } from './types';",
+      'export function identity<T>(arg: T): T { return arg; }',
+      'export interface Pair<K, V> { key: K; value: V; }',
+      'export class Box<T> { value!: T; }',
+      'export type Wrap<T> = { inner: T };',
+      'export const api = {',
+      '  run({ x } = { x: 1 }) { return x; },',
+      '  handle() {',
+      '    try { return 1; } catch ({ message }: any) { return message; }',
+      '  },',
+      '};',
+    ].join('\n');
+    const { doc, problems } = checkSrc(src);
+    const unusedImports = problems.filter((p) => p.code === 'unused-import').map((p) => doc.src.slice(p.start, p.end));
+    expect(unusedImports).toEqual(['T', 'K', 'V', 'x', 'message']);
+  });
+
+  it('handles declaration merging, script-mode global interface augmentations, infinite loops, and unused namespaces', () => {
+    // 1. Declaration merging: `interface Foo` merged with `export class Foo` must NOT be flagged
+    const mergedSrc = [
+      'interface Foo { tag: string }',
+      'export class Foo { tag = "ok"; }',
+    ].join('\n');
+    expect(checkSrc(mergedSrc).problems.filter((p) => p.code === 'unused-declaration')).toEqual([]);
+
+    // 2. Script-mode `.ts` file augmenting global `Window` vs genuinely unused local interface
+    const scriptGlobalSrc = [
+      'interface Window { myAppFlag?: boolean; }',
+      'interface UnusedLocalShape { n: number; }',
+    ].join('\n');
+    const sg = checkSrc(scriptGlobalSrc, 'src/global.ts');
+    const sgDecls = sg.problems.filter((p) => p.code === 'unused-declaration').map((p) => sg.doc.src.slice(p.start, p.end));
+    expect(sgDecls).toEqual(['UnusedLocalShape']);
+
+    // 3. Unreachable code after unconditional `while (true)` and `for (;;)` without direct break,
+    //    while staying silent when a direct or labeled break exists
+    const loopSrc = [
+      'export function a() {',
+      '  while (true) { if (Math.random() > 2) return 1; }',
+      '  return 2;',
+      '}',
+      'export function b() {',
+      '  for (;;) { throw new Error("stop"); }',
+      '  return 3;',
+      '}',
+      'export function c(cond: boolean) {',
+      '  while (true) { if (cond) break; }',
+      '  return 4;',
+      '}',
+      'export function d(items: number[]) {',
+      '  outer: while (true) { for (const n of items) { if (n > 0) break outer; } }',
+      '  return 5;',
+      '}',
+    ].join('\n');
+    const lr = checkSrc(loopSrc);
+    const lrTexts = lr.problems.filter((p) => p.code === 'unreachable').map((p) => loopSrc.slice(p.start, p.end));
+    expect(lrTexts.some((t) => t.startsWith('return 2'))).toBe(true);
+    expect(lrTexts.some((t) => t.startsWith('return 3'))).toBe(true);
+    expect(lrTexts.some((t) => t.startsWith('return 4'))).toBe(false);
+    expect(lrTexts.some((t) => t.startsWith('return 5'))).toBe(false);
+
+    // 4. Unused non-exported namespace + Quick Fix removal
+    const nsSrc = [
+      'namespace UnusedNs {',
+      '  export const a = 1;',
+      '}',
+      'namespace UsedNs {',
+      '  export const b = 2;',
+      '}',
+      'export const out = UsedNs.b;',
+    ].join('\n');
+    const nr = checkSrc(nsSrc);
+    const nsDecls = nr.problems.filter((p) => p.code === 'unused-declaration').map((p) => nr.doc.src.slice(p.start, p.end));
+    expect(nsDecls).toEqual(['UnusedNs']);
+    const nsOff = nsSrc.indexOf('UnusedNs');
+    const nsAct = codeActions(nr.doc, { start: nsOff, end: nsOff + 8 }, nr.problems, nr.service)
+      .find((a) => a.title === "Remove unused declaration 'UnusedNs'");
+    expect(nsAct).toBeDefined();
+    expect(applyEdits(nsSrc, nsAct!.edits)).not.toContain('UnusedNs');
+  });
 });
 
 describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
-  it('extracts package.json entry points and maps compiled outputs to src counterparts', () => {
+  it('extracts package.json entry points (including monorepo prefixes) and workspaces patterns', () => {
     const entries = extractPackageEntryPoints(JSON.stringify({
       main: './out/extension.js',
       bin: { cli: 'dist/cli.js' },
@@ -316,6 +399,20 @@ describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
     expect(entries).toContain('src/cli.ts');
     expect(entries).toContain('src/index.mts');
     expect(entries).toContain('esbuild.js');
+
+    const monoEntries = extractPackageEntryPoints(
+      JSON.stringify({ main: './dist/entry.js' }),
+      'packages/ui',
+    );
+    expect(monoEntries).toContain('packages/ui/dist/entry.js');
+    expect(monoEntries).toContain('packages/ui/src/entry.ts');
+
+    expect(extractPackageWorkspaces(JSON.stringify({
+      workspaces: ['packages/*', './apps/web/', '!packages/ignored', '../outside'],
+    }))).toEqual(['packages/*', 'apps/web']);
+    expect(extractPackageWorkspaces(JSON.stringify({
+      workspaces: { packages: ['libs/*'] },
+    }))).toEqual(['libs/*']);
   });
 
   it('detects unused exports (distinguishing internal use) and unreferenced orphan files while skipping entries/tests', async () => {

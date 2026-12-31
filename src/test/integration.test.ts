@@ -226,6 +226,10 @@ suite('OpenJS Integration Suite', () => {
     const escape = await callTool('openjs_diagnostics', { file: '../../package.json' });
     assert.strictEqual(escape.isError, true, 'Expected path traversal outside workspace to be rejected');
 
+    // Workspace unused/dead-code command is registered in VS Code
+    const registeredCommands = await vscode.commands.getCommands(true);
+    assert.ok(registeredCommands.includes('openjs.findUnused'), 'Expected openjs.findUnused command to be registered');
+
     // Tear down session cleanly
     const del = await request('DELETE', { 'Mcp-Session-Id': sessionId });
     assert.strictEqual(del.status, 204);
