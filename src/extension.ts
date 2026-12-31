@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { registerDebugger } from './debugger';
 import { registerLaunchpad } from './launchpad';
+import { registerMcp } from './mcp';
 import { registerMove } from './move';
 import { registerPaste } from './paste';
 import { registerPkgJson } from './pkgjson';
@@ -19,6 +20,7 @@ export interface OpenJsApi {
   profileCosts(uri: vscode.Uri): string[];
   testCount(): number;
   settingsOpen(): boolean;
+  mcpEndpoint(): Promise<{ url: string; token: string } | undefined>;
 }
 
 export function activate(context: vscode.ExtensionContext): OpenJsApi {
@@ -30,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
   const testing = registerTesting(workspace);
   const paste = registerPaste(workspace);
   const settings = registerSettingsPage();
+  const mcp = registerMcp(workspace, String(context.extension.packageJSON?.version ?? '0.0.0'), log);
 
   context.subscriptions.push(
     log,
@@ -38,6 +41,7 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
     ...tools.disposables,
     ...todos.disposables,
     ...registerLaunchpad(workspace, log),
+    ...mcp.disposables,
     ...registerDebugger(),
     ...profiler.disposables,
     ...testing.disposables,
@@ -78,5 +82,6 @@ export function activate(context: vscode.ExtensionContext): OpenJsApi {
     profileCosts: (uri) => profiler.shown.get(uri.toString()) ?? [],
     testCount: () => testing.testCount(),
     settingsOpen: () => settings.isOpen(),
+    mcpEndpoint: () => mcp.endpoint(),
   };
 }
