@@ -46,6 +46,7 @@
   "commands.showDependencies.title": "Show Dependencies",
   "commands.showDependants.title": "Show Dependants",
   "commands.analyseWorkspace.title": "Analyse Workspace",
+  "commands.findUnused.title": "Find Unused & Dead Code",
   "commands.organizeImports.title": "Organize Imports",
   "commands.formatFiles.title": "Format JS/TS Files...",
   "commands.reindex.title": "Reindex Workspace",
@@ -90,6 +91,6 @@
   "configuration.Testing.title": "Testing",
   "configuration.Testing.test.command.description": "Custom test runner command (defaults to auto-detecting Vitest, Jest, or node --test).",
   "configuration.Mcp.title": "MCP Server",
-  "configuration.Mcp.mcp.enabled.description": "Expose OpenJS code intelligence tools (definitions, references, symbols, types, hierarchies, module graph, diagnostics, tests, rename preview) via a local loopback MCP server in VS Code.",
+  "configuration.Mcp.mcp.enabled.description": "Expose OpenJS code intelligence tools (definitions, references, symbols, types, hierarchies, module graph, diagnostics, tests, rename preview, dead-code analysis) via a local loopback MCP server in VS Code.",
   "mcpServerDefinitionProviders.openjs.label": "OpenJS"
 }

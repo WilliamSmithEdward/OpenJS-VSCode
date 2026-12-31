@@ -1,10 +1,11 @@
 /**
  * Single-file symbol, import, export, and framework-key extraction for JS/TS.
  */
-import type {
-  ClassDecl, EnumDecl, Expr, FunctionDecl, InterfaceDecl,
-  Param, Pattern, Program, Stmt, TypeAliasDecl, TypeMember,
-  VarDecl,
+import {
+  walk,
+  type ClassDecl, type EnumDecl, type Expr, type FunctionDecl, type InterfaceDecl,
+  type Param, type Pattern, type Program, type Stmt, type TypeAliasDecl, type TypeMember,
+  type VarDecl,
 } from './ast';
 import { extractFrameworkKeys } from './frameworks';
 import { parseJsDoc, type DocNotes } from './jsdoc';
@@ -49,6 +50,8 @@ export interface Sym {
   async?: boolean;
   exported?: boolean;
   isDefaultExport?: boolean;
+  /** True when exported only via a separate `export { ... }` / `export default id` clause. */
+  exportClauseOnly?: boolean;
   deprecated?: boolean;
   summary?: string;
   notes?: DocNotes;
@@ -61,10 +64,18 @@ export interface ImportBinding {
   imported: string; // '*' for namespace, 'default' for default import
   specifier: string;
   isType?: boolean;
+  isRequire?: boolean;
   start: number;
   end: number;
   specifierStart: number;
   specifierEnd: number;
+}
+
+export interface ModuleRef {
+  specifier: string;
+  kind: 'side-effect' | 'dynamic' | 'require';
+  start: number;
+  end: number;
 }
 
 export interface ExportBinding {
@@ -95,6 +106,7 @@ export interface FileInfo {
   symbols: Sym[];
   imports: ImportBinding[];
   exports: ExportBinding[];
+  moduleRefs?: ModuleRef[];
   keys: FrameworkKeyUse[];
 }
 
@@ -219,6 +231,8 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
   const symbols: Sym[] = [];
   const imports: ImportBinding[] = [];
   const exports: ExportBinding[] = [];
+  const moduleRefs: ModuleRef[] = [];
+  const capturedRequireStarts = new Set<number>();
   const keys: FrameworkKeyUse[] = isDts ? [] : extractFrameworkKeys(program);
 
   const qual = (prefix: string, name: string): string => (prefix ? `${prefix}.${name}` : name);
@@ -531,11 +545,13 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
         const specStart = d.init.args[0].start;
         const specEnd = d.init.args[0].end;
         if (d.id.kind === 'Ident') {
-          imports.push({ local: d.id.name, imported: 'default', specifier: spec, start: d.id.start, end: d.id.end, specifierStart: specStart, specifierEnd: specEnd });
+          capturedRequireStarts.add(specStart);
+          imports.push({ local: d.id.name, imported: 'default', specifier: spec, isRequire: true, start: d.id.start, end: d.id.end, specifierStart: specStart, specifierEnd: specEnd });
         } else if (d.id.kind === 'ObjectPattern') {
+          capturedRequireStarts.add(specStart);
           for (const p of d.id.props) {
             if (p.key?.kind === 'Ident' && p.value.kind === 'Ident') {
-              imports.push({ local: p.value.name, imported: p.key.name, specifier: spec, start: p.value.start, end: p.value.end, specifierStart: specStart, specifierEnd: specEnd });
+              imports.push({ local: p.value.name, imported: p.key.name, specifier: spec, isRequire: true, start: p.value.start, end: p.value.end, specifierStart: specStart, specifierEnd: specEnd });
             }
           }
         }
@@ -611,6 +627,17 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
     switch (stmt.kind) {
       case 'ImportDecl': {
         const spec = unquote(stmt.source.raw);
+        if (stmt.specifiers.length === 0) {
+          if (spec) {
+            moduleRefs.push({
+              specifier: spec,
+              kind: 'side-effect',
+              start: stmt.source.start,
+              end: stmt.source.end,
+            });
+          }
+          return;
+        }
         for (const s of stmt.specifiers) {
           imports.push({
             local: s.local.name,
@@ -717,10 +744,37 @@ export function analyze(uri: string, relPath: string, moduleKey: string, program
     const localExportNames = new Set(exports.filter((e) => !e.specifier).map((e) => e.local));
     for (const sym of symbols) {
       if (localExportNames.has(sym.name)) {
-        sym.exported = true;
+        if (!sym.exported) {
+          sym.exported = true;
+          sym.exportClauseOnly = true;
+        }
       }
     }
   }
 
-  return { uri, relPath, moduleKey, isDts, symbols, imports, exports, keys };
+  // Capture dynamic `import('...')` and standalone `require('...')` calls anywhere in the file
+  if (!isDts) {
+    walk(program, (node) => {
+      if (
+        node.kind === 'Call'
+        && node.callee.kind === 'Ident'
+        && (node.callee.name === 'import' || node.callee.name === 'require')
+        && node.args[0]?.kind === 'Literal'
+        && node.args[0].type === 'string'
+      ) {
+        const arg = node.args[0];
+        if (node.callee.name === 'require' && capturedRequireStarts.has(arg.start)) return;
+        const spec = unquote(arg.raw);
+        if (!spec) return;
+        moduleRefs.push({
+          specifier: spec,
+          kind: node.callee.name === 'import' ? 'dynamic' : 'require',
+          start: arg.start,
+          end: arg.end,
+        });
+      }
+    });
+  }
+
+  return { uri, relPath, moduleKey, isDts, symbols, imports, exports, ...(moduleRefs.length > 0 ? { moduleRefs } : {}), keys };
 }

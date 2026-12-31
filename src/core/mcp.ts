@@ -16,6 +16,7 @@ import { fuzzyMatch, type Doc, type Service } from './service';
 import { stimulusIdentifier } from './stimulus';
 import type { Sym, SymKind } from './symbols';
 import { companionPaths, discoverTests, isTestFilePath } from './testrunner';
+import { findWorkspaceUnused } from './unused';
 import { versionErrors } from './versions';
 
 export const MCP_ENDPOINT_PATH = '/mcp';
@@ -112,6 +113,7 @@ export interface McpToolHost {
   stimulusActionRefs(controller: string, method: string): { uri: string; start: number; end: number }[];
   stimulusTargetRefs(controller: string, targetName?: string): { uri: string; start: number; end: number }[];
   envKeyNames(): { name: string; source: string }[];
+  packageEntryPaths?(): readonly string[];
 }
 
 interface JsonRpcRequest {
@@ -1055,7 +1057,7 @@ async function symLocation(
 }
 
 // ---------------------------------------------------------------------------
-// OpenJS read-only MCP tool definitions (11 tools)
+// OpenJS read-only MCP tool definitions (12 tools)
 // ---------------------------------------------------------------------------
 
 export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
@@ -1795,6 +1797,12 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           entry.reExportedNames.push(exp.local === exp.exported ? exp.exported : `${exp.local} as ${exp.exported}`);
           if (!exp.isType) entry.isTypeOnly = false;
         }
+        if (doc.info.moduleRefs) {
+          for (const ref of doc.info.moduleRefs) {
+            const entry = ensureSpec(ref.specifier);
+            entry.isTypeOnly = false;
+          }
+        }
 
         const imports = [...bySpec.entries()].map(([specifier, meta]) => {
           const resolved = host.index.resolveModule(doc.info, specifier)[0];
@@ -1821,6 +1829,13 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           for (const exp of candidate.exports) {
             if (exp.specifier && host.index.resolveModule(candidate, exp.specifier).some((t) => t.uri === doc.uri)) {
               matchingSpecs.add(exp.specifier);
+            }
+          }
+          if (candidate.moduleRefs) {
+            for (const ref of candidate.moduleRefs) {
+              if (host.index.resolveModule(candidate, ref.specifier).some((t) => t.uri === doc.uri)) {
+                matchingSpecs.add(ref.specifier);
+              }
             }
           }
           if (matchingSpecs.size > 0) {
@@ -2011,6 +2026,52 @@ export function buildOpenJsTools(host: McpToolHost): McpToolDefinition[] {
           warnings,
           edits: res.references,
           ...(otherMatches ? { otherMatches } : {}),
+        });
+      },
+    },
+
+    {
+      name: 'openjs_find_unused',
+      title: 'Find Unused & Dead Code',
+      description: 'Audit a file or the whole workspace for unused exports (indicating whether used internally), unreferenced/orphan files, unused imports, unused or write-only locals, unused non-exported declarations, unused private class members, and unreachable code.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: 'Optional workspace-relative or absolute file path. Omit to audit the entire workspace.' },
+          includeExports: { type: 'boolean', description: 'Include unused exported symbols with 0 external references (default true).' },
+          includeFiles: { type: 'boolean', description: 'Include unreferenced/orphan workspace files (default true when file is omitted).' },
+          includeLocal: { type: 'boolean', description: 'Include single-file unused imports, variables, declarations, private members, and unreachable code (default true).' },
+          ignoreTests: { type: 'boolean', description: 'Ignore imports from test files so exports and files used only in tests are surfaced with usedOnlyInTests: true (default false).' },
+          limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum findings per category (default 100, max 500).' },
+        },
+        additionalProperties: false,
+      },
+      annotations: readOnlyAnnotations('Find Unused & Dead Code'),
+      async invoke(args, signal) {
+        await host.ready();
+        const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined;
+        let fileUri: string | undefined;
+        if (file) {
+          fileUri = host.resolveFileUri(file);
+          if (!fileUri) return fail(`File not found in workspace: ${file}`);
+        }
+        const result = await findWorkspaceUnused(host, {
+          fileUri,
+          includeExports: args.includeExports !== false,
+          includeFiles: args.includeFiles !== false,
+          includeLocal: args.includeLocal !== false,
+          ignoreTests: args.ignoreTests === true,
+          limit: clampLimit(args.limit, 100, 500),
+          signal,
+        });
+        if (result.cancelled) return fail('Request cancelled.');
+        return ok({
+          filesScanned: result.filesScanned,
+          totals: result.totals,
+          truncated: result.truncated,
+          unusedExports: result.unusedExports,
+          unreferencedFiles: result.unreferencedFiles,
+          localIssues: result.localIssues,
         });
       },
     },

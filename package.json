@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -399,6 +399,12 @@
         "title": "%commands.analyseWorkspace.title%",
         "category": "OpenJS",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "openjs.findUnused",
+        "title": "%commands.findUnused.title%",
+        "category": "OpenJS",
+        "icon": "$(search)"
       },
       {
         "command": "openjs.organizeImports",

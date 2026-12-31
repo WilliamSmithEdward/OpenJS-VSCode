@@ -276,14 +276,14 @@ describe('McpServer & OpenJS MCP tools', () => {
     expect(afterDel.status).toBe(404);
   });
 
-  it('lists all 11 read-only tools with annotations and executes each end-to-end', async () => {
+  it('lists all 12 read-only tools with annotations and executes each end-to-end', async () => {
     const { rpc } = await startFixtureServer('ES2022');
     const init = await rpc('initialize', { protocolVersion: '2025-06-18' });
     const sessionId = String(init.headers['mcp-session-id']);
 
     const list = await rpc('tools/list', {}, sessionId);
     const tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> = list.json.result.tools;
-    expect(tools).toHaveLength(11);
+    expect(tools).toHaveLength(12);
     for (const t of tools) {
       expect(t.annotations.readOnlyHint).toBe(true);
       expect(t.annotations.destructiveHint).toBe(false);
@@ -377,6 +377,22 @@ describe('McpServer & OpenJS MCP tools', () => {
       arguments: { symbol: 'LoudGreeter', newName: 'class' },
     }, sessionId);
     expect(badRename.json.result.isError).toBe(true);
+
+    // 12. find_unused (detects unused-import in app.ts, plus ignoreTests surfaces test-only exports)
+    const unusedRes = await callTool('openjs_find_unused');
+    expect(unusedRes.localIssues.some((i: any) => i.code === 'unused-import' && i.file === 'src/app.ts')).toBe(true);
+
+    // Exercise ignoreTests on a workspace with a test-only export
+    const testOnlyHost = createFixtureHost({
+      'src/index.ts': "import { prod } from './lib';\nexport const x = prod();\n",
+      'src/lib.ts': 'export function prod() { return 1; }\nexport function onlyInTests() { return 2; }\n',
+      'src/lib.test.ts': "import { onlyInTests } from './lib';\nonlyInTests();\n",
+    });
+    const findUnusedTool = buildOpenJsTools(testOnlyHost).find((t) => t.name === 'openjs_find_unused')!;
+    const defUnused = (await findUnusedTool.invoke({ includeLocal: false }, new AbortController().signal)).structuredContent as any;
+    expect(defUnused.unusedExports.some((e: any) => e.name === 'onlyInTests')).toBe(false);
+    const strictUnused = (await findUnusedTool.invoke({ includeLocal: false, ignoreTests: true }, new AbortController().signal)).structuredContent as any;
+    expect(strictUnused.unusedExports.some((e: any) => e.name === 'onlyInTests' && e.usedOnlyInTests === true)).toBe(true);
   });
 
   it('hardens batch size, protocol version structuredContent, line snapping, hierarchy depth, and cancellation', async () => {

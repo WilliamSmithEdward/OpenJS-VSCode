@@ -16,7 +16,9 @@ import {
 } from './core/service';
 import { scanStimulusTemplate, stimulusIdentifier } from './core/stimulus';
 import type { Sym, SymKind } from './core/symbols';
+import { findWorkspaceUnused } from './core/unused';
 import { versionErrors } from './core/versions';
+import { createWorkspaceHost } from './mcp';
 import type { Tools } from './tools';
 import { isJsTsDocument, rangeOf, type Workspace } from './workspace';
 
@@ -1298,13 +1300,16 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       const doc = workspace.doc(editor.document);
       const locs: vscode.Location[] = [];
       const seen = new Set<string>();
-      for (const imp of doc.info.imports) {
-        const target = index.resolveModule(doc.info, imp.specifier)[0];
+      const addSpec = (specifier: string): void => {
+        const target = index.resolveModule(doc.info, specifier)[0];
         if (target && !seen.has(target.uri)) {
           seen.add(target.uri);
           locs.push(new vscode.Location(vscode.Uri.parse(target.uri), new vscode.Position(0, 0)));
         }
-      }
+      };
+      for (const imp of doc.info.imports) addSpec(imp.specifier);
+      for (const exp of doc.info.exports) if (exp.specifier) addSpec(exp.specifier);
+      if (doc.info.moduleRefs) for (const ref of doc.info.moduleRefs) addSpec(ref.specifier);
       if (locs.length === 0) {
         void vscode.window.showInformationMessage(vscode.l10n.t('No workspace dependencies found.'));
       } else {
@@ -1319,7 +1324,10 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       const locs: vscode.Location[] = [];
       for (const file of index.files.values()) {
         if (file.uri === doc.uri || workspace.isStub(file.uri)) continue;
-        if (file.imports.some((imp) => index.resolveModule(file, imp.specifier).some((t) => t.uri === doc.uri))) {
+        const depends = file.imports.some((imp) => index.resolveModule(file, imp.specifier).some((t) => t.uri === doc.uri))
+          || file.exports.some((exp) => Boolean(exp.specifier) && index.resolveModule(file, exp.specifier!).some((t) => t.uri === doc.uri))
+          || Boolean(file.moduleRefs?.some((ref) => index.resolveModule(file, ref.specifier).some((t) => t.uri === doc.uri)));
+        if (depends) {
           locs.push(new vscode.Location(vscode.Uri.parse(file.uri), new vscode.Position(0, 0)));
         }
       }
@@ -1328,6 +1336,184 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       } else {
         await vscode.commands.executeCommand('editor.action.peekLocations', editor.document.uri, editor.selection.active, locs, 'peek');
       }
+    }),
+
+    // Find Unused & Dead Code across the workspace
+    vscode.commands.registerCommand('openjs.findUnused', async () => {
+      const host = createWorkspaceHost(workspace);
+      await host.ready();
+
+      type UnusedPickItem = vscode.QuickPickItem & { file?: string; line?: number; column?: number };
+
+      const runAudit = async (ignoreTests: boolean, externalSignal?: AbortSignal) => vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: vscode.l10n.t('Scanning workspace for unused and dead code...'),
+          cancellable: true,
+        },
+        async (_progress, token) => {
+          const ac = new AbortController();
+          const onExternalAbort = (): void => ac.abort();
+          if (externalSignal?.aborted) ac.abort();
+          externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+          const sub = token.onCancellationRequested(() => ac.abort());
+          try {
+            return await findWorkspaceUnused(host, {
+              includeExports: true,
+              includeFiles: true,
+              includeLocal: true,
+              ignoreTests,
+              limit: 200,
+              signal: ac.signal,
+            });
+          } finally {
+            externalSignal?.removeEventListener('abort', onExternalAbort);
+            sub.dispose();
+          }
+        },
+      );
+
+      let ignoreTests = false;
+      let result = await runAudit(ignoreTests);
+      if (result.cancelled) return;
+
+      const buildItems = (res: typeof result): UnusedPickItem[] => {
+        const items: UnusedPickItem[] = [];
+        if (res.unusedExports.length > 0) {
+          items.push({
+            label: vscode.l10n.t('Unused Exports ({0})', res.totals.exports),
+            kind: vscode.QuickPickItemKind.Separator,
+          });
+          for (const exp of res.unusedExports) {
+            const note = exp.usedOnlyInTests
+              ? vscode.l10n.t('Unused {0} (used only in tests)', exp.kind)
+              : exp.usedInternally
+                ? vscode.l10n.t('Unused {0} (used internally in file; export can be removed)', exp.kind)
+                : vscode.l10n.t('Unused {0} (never referenced)', exp.kind);
+            items.push({
+              label: `$(export) ${exp.name}`,
+              description: `${exp.file}:${exp.line}`,
+              detail: note,
+              file: exp.file,
+              line: exp.line,
+              column: exp.column,
+            });
+          }
+        }
+        if (res.unreferencedFiles.length > 0) {
+          items.push({
+            label: vscode.l10n.t('Unreferenced Files ({0})', res.totals.files),
+            kind: vscode.QuickPickItemKind.Separator,
+          });
+          for (const f of res.unreferencedFiles) {
+            items.push({
+              label: `$(file) ${f.file}`,
+              description: vscode.l10n.t('{0} lines, {1} symbols', f.lines, f.symbols),
+              detail: f.usedOnlyInTests
+                ? vscode.l10n.t('Only imported by test files')
+                : vscode.l10n.t('Not imported by any workspace file'),
+              file: f.file,
+              line: 1,
+              column: 1,
+            });
+          }
+        }
+        if (res.localIssues.length > 0) {
+          items.push({
+            label: vscode.l10n.t('Dead & Unused Local Code ({0})', res.totals.local),
+            kind: vscode.QuickPickItemKind.Separator,
+          });
+          for (const issue of res.localIssues) {
+            items.push({
+              label: `$(warning) ${issue.code}`,
+              description: `${issue.file}:${issue.line}`,
+              detail: issue.message,
+              file: issue.file,
+              line: issue.line,
+              column: issue.column,
+            });
+          }
+        }
+        return items;
+      };
+
+      const total = result.totals.exports + result.totals.files + result.totals.local;
+      if (total === 0) {
+        const checkTests = vscode.l10n.t('Include Test-Only Exports');
+        const choice = await vscode.window.showInformationMessage(
+          vscode.l10n.t('No unused or dead code found across {0} file(s).', result.filesScanned),
+          checkTests,
+        );
+        if (choice !== checkTests) return;
+        ignoreTests = true;
+        result = await runAudit(ignoreTests);
+        if (result.cancelled) return;
+        if (result.totals.exports + result.totals.files + result.totals.local === 0) {
+          void vscode.window.showInformationMessage(
+            vscode.l10n.t('No unused, dead, or test-only code found across {0} file(s).', result.filesScanned),
+          );
+          return;
+        }
+      }
+
+      const qp = vscode.window.createQuickPick<UnusedPickItem>();
+      qp.matchOnDescription = true;
+      qp.matchOnDetail = true;
+      const updatePicker = (res: typeof result): void => {
+        const sum = res.totals.exports + res.totals.files + res.totals.local;
+        qp.title = ignoreTests
+          ? vscode.l10n.t('Unused & Dead Code (ignoring test imports)')
+          : vscode.l10n.t('Unused & Dead Code');
+        qp.placeholder = sum === 0
+          ? vscode.l10n.t('No findings across {0} file(s)', res.filesScanned)
+          : vscode.l10n.t('{0} finding(s) across {1} file(s) - select to open', sum, res.filesScanned);
+        qp.buttons = [{
+          iconPath: new vscode.ThemeIcon('beaker'),
+          tooltip: ignoreTests
+            ? vscode.l10n.t('Count test imports as usage')
+            : vscode.l10n.t('Ignore test imports (surface test-only exports & files)'),
+        }];
+        qp.items = buildItems(res);
+      };
+      updatePicker(result);
+
+      let qpDisposed = false;
+      let toggleAc: AbortController | undefined;
+
+      qp.onDidTriggerButton(async () => {
+        if (qpDisposed) return;
+        toggleAc?.abort();
+        const ac = new AbortController();
+        toggleAc = ac;
+        ignoreTests = !ignoreTests;
+        qp.busy = true;
+        const next = await runAudit(ignoreTests, ac.signal);
+        if (qpDisposed || toggleAc !== ac) return;
+        qp.busy = false;
+        if (!next.cancelled) {
+          result = next;
+          updatePicker(result);
+        }
+      });
+
+      qp.onDidAccept(async () => {
+        const picked = qp.selectedItems[0];
+        qp.hide();
+        if (!picked?.file) return;
+        const targetUri = host.resolveFileUri(picked.file);
+        if (!targetUri) return;
+        const pos = new vscode.Position(Math.max(0, (picked.line ?? 1) - 1), Math.max(0, (picked.column ?? 1) - 1));
+        const range = new vscode.Range(pos, pos);
+        await vscode.window.showTextDocument(vscode.Uri.parse(targetUri), { selection: range });
+      });
+
+      qp.onDidHide(() => {
+        qpDisposed = true;
+        toggleAc?.abort();
+        toggleAc = undefined;
+        qp.dispose();
+      });
+      qp.show();
     }),
 
     // Copy Qualified Name command

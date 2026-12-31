@@ -3,8 +3,8 @@
  *
  * Pure core module: returns character-offset `TextEdit`s without `vscode` imports.
  */
-import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type MethodDef, type Span, type VarDecl } from './ast';
-import type { Problem } from './checks';
+import { pathAt, walk, type ArrowFunction, type BinaryExpr, type ClassDecl, type EnumDecl, type Expr, type FieldDef, type FunctionDecl, type FunctionExpr, type IfStmt, type ImportDecl, type InterfaceDecl, type MethodDef, type NamespaceDecl, type Span, type TypeAliasDecl, type VarDecl, type WhileStmt } from './ast';
+import { isPureExpr, type Problem } from './checks';
 import { relativeImportSpecifier, type Doc, type Service } from './service';
 
 export interface CoreEdit {
@@ -88,6 +88,25 @@ export function organizeImports(doc: Doc, unusedNames?: ReadonlySet<string>): Co
   return [{ start: blockStart, end: blockEnd, text: replacement }];
 }
 
+/**
+ * Expands a deletion span to whole line(s) only when nothing else shares the
+ * opening or closing line; otherwise returns the exact span so sibling code on
+ * the same line is never corrupted.
+ */
+function safeDeleteRange(src: string, start: number, end: number): Span {
+  let adjEnd = end;
+  if (adjEnd < src.length && src[adjEnd] === ';' && src[adjEnd - 1] !== ';') {
+    adjEnd++;
+  }
+  const lineStart = start > 0 ? src.lastIndexOf('\n', start - 1) + 1 : 0;
+  const rawLineEnd = src.indexOf('\n', adjEnd);
+  const lineEnd = rawLineEnd >= 0 ? rawLineEnd : src.length;
+  if (/^[ \t]*$/.test(src.slice(lineStart, start)) && /^[ \t\r]*$/.test(src.slice(adjEnd, lineEnd))) {
+    return { start: lineStart, end: rawLineEnd >= 0 ? rawLineEnd + 1 : lineEnd };
+  }
+  return { start, end: adjEnd };
+}
+
 /** Computes quick fixes and refactorings for a selection range. */
 export function codeActions(doc: Doc, range: Span, problems: readonly Problem[], service: Service): CoreAction[] {
   const out: CoreAction[] = [];
@@ -114,27 +133,141 @@ export function codeActions(doc: Doc, range: Span, problems: readonly Problem[],
       }
       const pPath = pathAt(doc.program, p.start);
       const decl = [...pPath].reverse().find((n): n is VarDecl => n.kind === 'VarDecl' && n.decls.length === 1);
-      if (decl) {
-        const lineStartDel = doc.src.lastIndexOf('\n', decl.start) + 1;
-        const lineEndDel = doc.src.indexOf('\n', decl.end);
-        const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : decl.end;
+      const declIdx = decl ? pPath.indexOf(decl) : -1;
+      const declParent = declIdx > 0 ? pPath[declIdx - 1] : undefined;
+      const isStmtLevel = !declParent || declParent.kind === 'Block' || declParent.kind === 'Program' || declParent.kind === 'SwitchCase';
+      if (decl && isStmtLevel && decl.decls[0].id.kind === 'Ident' && isPureExpr(decl.decls[0].init)) {
+        const del = safeDeleteRange(doc.src, decl.start, decl.end);
         out.push({
           title: `Remove unused variable '${name}'`,
           kind: 'quickfix',
-          edits: [{ start: lineStartDel, end: delEnd, text: '' }],
+          edits: [{ start: del.start, end: del.end, text: '' }],
+        });
+      }
+    }
+    if (p.code === 'unused-declaration') {
+      const name = doc.src.slice(p.start, p.end);
+      if (name && !name.startsWith('_')) {
+        out.push({
+          title: `Prefix '${name}' with '_'`,
+          kind: 'quickfix',
+          edits: [{ start: p.start, end: p.end, text: `_${name}` }],
+        });
+      }
+      const pPath = pathAt(doc.program, p.start);
+      const decl = [...pPath].reverse().find(
+        (n): n is FunctionDecl | ClassDecl | InterfaceDecl | TypeAliasDecl | EnumDecl | NamespaceDecl =>
+          n.kind === 'FunctionDecl'
+          || n.kind === 'ClassDecl'
+          || n.kind === 'InterfaceDecl'
+          || n.kind === 'TypeAliasDecl'
+          || n.kind === 'EnumDecl'
+          || n.kind === 'NamespaceDecl',
+      );
+      if (decl) {
+        const del = safeDeleteRange(doc.src, decl.start, decl.end);
+        out.push({
+          title: `Remove unused declaration '${name}'`,
+          kind: 'quickfix',
+          edits: [{ start: del.start, end: del.end, text: '' }],
+          isPreferred: true,
+        });
+      }
+    }
+    if (p.code === 'unused-private-member') {
+      const name = doc.src.slice(p.start, p.end);
+      const pPath = pathAt(doc.program, p.start);
+      const member = [...pPath].reverse().find(
+        (n): n is FieldDef | MethodDef => n.kind === 'FieldDef' || n.kind === 'MethodDef',
+      );
+      if (member && (member.kind === 'MethodDef' ? member.methodKind !== 'constructor' : isPureExpr(member.init))) {
+        const del = safeDeleteRange(doc.src, member.start, member.end);
+        out.push({
+          title: `Remove unused private member '${name}'`,
+          kind: 'quickfix',
+          edits: [{ start: del.start, end: del.end, text: '' }],
+          isPreferred: true,
         });
       }
     }
     if (p.code === 'unreachable') {
-      const lineStartDel = doc.src.lastIndexOf('\n', p.start) + 1;
-      const lineEndDel = doc.src.indexOf('\n', p.end);
-      const delEnd = lineEndDel >= 0 ? lineEndDel + 1 : p.end;
-      out.push({
-        title: 'Remove unreachable code',
-        kind: 'quickfix',
-        edits: [{ start: lineStartDel, end: delEnd, text: '' }],
-        isPreferred: true,
-      });
+      const pPath = pathAt(doc.program, p.start);
+      const constIf = [...pPath].reverse().find(
+        (n): n is IfStmt =>
+          n.kind === 'If'
+          && n.test.kind === 'Literal'
+          && n.test.type === 'boolean'
+          && ((n.test.raw === 'false' && n.consequent.start === p.start && n.consequent.end === p.end)
+            || (n.test.raw === 'true' && n.alternate?.start === p.start && n.alternate.end === p.end)),
+      );
+      const constWhile = !constIf
+        ? [...pPath].reverse().find(
+            (n): n is WhileStmt =>
+              n.kind === 'While'
+              && n.test.kind === 'Literal'
+              && n.test.type === 'boolean'
+              && n.test.raw === 'false'
+              && n.body.start === p.start
+              && n.body.end === p.end,
+          )
+        : undefined;
+
+      if (constIf) {
+        const idx = pPath.indexOf(constIf);
+        const parent = idx > 0 ? pPath[idx - 1] : undefined;
+        if (constIf.test.kind === 'Literal' && constIf.test.raw === 'false') {
+          if (constIf.alternate) {
+            out.push({
+              title: 'Remove unreachable branch',
+              kind: 'quickfix',
+              edits: [{ start: constIf.start, end: constIf.end, text: doc.src.slice(constIf.alternate.start, constIf.alternate.end) }],
+              isPreferred: true,
+            });
+          } else if (parent?.kind === 'If' && parent.alternate === constIf) {
+            out.push({
+              title: 'Remove unreachable branch',
+              kind: 'quickfix',
+              edits: [{ start: parent.consequent.end, end: constIf.end, text: '' }],
+              isPreferred: true,
+            });
+          } else if (!parent || parent.kind === 'Block' || parent.kind === 'Program' || parent.kind === 'SwitchCase') {
+            const del = safeDeleteRange(doc.src, constIf.start, constIf.end);
+            out.push({
+              title: 'Remove unreachable code',
+              kind: 'quickfix',
+              edits: [{ start: del.start, end: del.end, text: '' }],
+              isPreferred: true,
+            });
+          }
+        } else if (constIf.alternate) {
+          out.push({
+            title: 'Remove unreachable branch',
+            kind: 'quickfix',
+            edits: [{ start: constIf.start, end: constIf.end, text: doc.src.slice(constIf.consequent.start, constIf.consequent.end) }],
+            isPreferred: true,
+          });
+        }
+      } else if (constWhile) {
+        const idx = pPath.indexOf(constWhile);
+        const parent = idx > 0 ? pPath[idx - 1] : undefined;
+        if (!parent || parent.kind === 'Block' || parent.kind === 'Program' || parent.kind === 'SwitchCase') {
+          const del = safeDeleteRange(doc.src, constWhile.start, constWhile.end);
+          out.push({
+            title: 'Remove unreachable code',
+            kind: 'quickfix',
+            edits: [{ start: del.start, end: del.end, text: '' }],
+            isPreferred: true,
+          });
+        }
+      } else {
+        const del = safeDeleteRange(doc.src, p.start, p.end);
+        out.push({
+          title: 'Remove unreachable code',
+          kind: 'quickfix',
+          edits: [{ start: del.start, end: del.end, text: '' }],
+          isPreferred: true,
+        });
+      }
     }
     // Ignore diagnostic on line
     const lineStart = doc.src.lastIndexOf('\n', p.start) + 1;

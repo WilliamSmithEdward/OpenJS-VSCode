@@ -201,7 +201,7 @@ suite('OpenJS Integration Suite', () => {
     );
     assert.strictEqual(listRes.status, 200);
     const toolList = JSON.parse(listRes.body).result.tools;
-    assert.strictEqual(toolList.length, 11, 'Expected 11 OpenJS MCP tools');
+    assert.strictEqual(toolList.length, 12, 'Expected 12 OpenJS MCP tools');
 
     // Workspace summary
     const summary = await callTool('openjs_workspace_summary');
@@ -225,6 +225,10 @@ suite('OpenJS Integration Suite', () => {
     // Path traversal outside workspace is rejected
     const escape = await callTool('openjs_diagnostics', { file: '../../package.json' });
     assert.strictEqual(escape.isError, true, 'Expected path traversal outside workspace to be rejected');
+
+    // Workspace unused/dead-code command is registered in VS Code
+    const registeredCommands = await vscode.commands.getCommands(true);
+    assert.ok(registeredCommands.includes('openjs.findUnused'), 'Expected openjs.findUnused command to be registered');
 
     // Tear down session cleanly
     const del = await request('DELETE', { 'Mcp-Session-Id': sessionId });

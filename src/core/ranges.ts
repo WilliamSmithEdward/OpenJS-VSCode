@@ -98,6 +98,11 @@ export function importLinks(doc: Doc): DocumentLinkInfo[] {
   for (const imp of doc.info.imports) {
     addSpec(imp.specifierStart, imp.specifierEnd, imp.specifier);
   }
+  if (doc.info.moduleRefs) {
+    for (const ref of doc.info.moduleRefs) {
+      addSpec(ref.start, ref.end, ref.specifier);
+    }
+  }
   walk(doc.program, (node) => {
     if (node.kind === 'ExportDecl' && node.source?.type === 'string') {
       addSpec(node.source.start, node.source.end, node.source.raw.slice(1, -1));
