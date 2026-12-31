@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -685,6 +685,7 @@
             "scope": "resource",
             "enum": [
               "onSave",
+              "onType",
               "never"
             ],
             "default": "onSave",
@@ -703,6 +704,7 @@
             "scope": "resource",
             "enum": [
               "onSave",
+              "onType",
               "never"
             ],
             "default": "onSave",

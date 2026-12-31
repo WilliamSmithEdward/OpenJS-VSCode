@@ -185,7 +185,7 @@ export function registerTodos(workspace: Workspace): { disposables: vscode.Dispo
       },
       vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach(refresh)),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (!isJsTsDocument(event.document)) return;
+        if (!isJsTsDocument(event.document) || !workspace.isIndexable(event.document.uri)) return;
         const key = event.document.uri.toString();
         clearTimeout(todoTimers.get(key));
         todoTimers.set(key, setTimeout(() => {
@@ -210,6 +210,8 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
   const diagnostics = vscode.languages.createDiagnosticCollection('openjs');
   const lensesChanged = new vscode.EventEmitter<void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const docCheckGen = new Map<string, number>();
+  let docCheckSeq = 0;
   const cachedProblems = new Map<string, Problem[]>();
   const diagExcludes = new Map<string, RegExp[]>();
   const callables = new WeakMap<vscode.CallHierarchyItem, Sym>();
@@ -320,26 +322,30 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
   const checkDocument = (document: vscode.TextDocument): void => {
     if (document.isClosed || !isJsTsDocument(document)) return;
+    const key = document.uri.toString();
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    docCheckGen.set(key, ++docCheckSeq);
     if (!workspace.isIndexable(document.uri)) {
       diagnostics.delete(document.uri);
-      cachedProblems.delete(document.uri.toString());
+      cachedProblems.delete(key);
       return;
     }
     const cfg = vscode.workspace.getConfiguration('openjs.diagnostics', document.uri);
     if (!cfg.get<boolean>('enable', true)) {
       diagnostics.delete(document.uri);
-      cachedProblems.delete(document.uri.toString());
+      cachedProblems.delete(key);
       return;
     }
     const exclude = compiledDiagExcludes(cfg.get<string[]>('exclude', []));
     if (matchesAny(vscode.workspace.asRelativePath(document.uri, false), exclude)) {
       diagnostics.delete(document.uri);
-      cachedProblems.delete(document.uri.toString());
+      cachedProblems.delete(key);
       return;
     }
     const doc = workspace.doc(document);
     const { items, problems } = buildDiagnostics(doc, document.uri);
-    cachedProblems.set(document.uri.toString(), problems);
+    cachedProblems.set(key, problems);
     diagnostics.set(document.uri, items);
   };
 
@@ -364,8 +370,10 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         if (gen !== wsCheckGen) return;
         const uri = vscode.Uri.parse(uriStr);
         if (matchesAny(vscode.workspace.asRelativePath(uri, false), exclude)) continue;
+        const beforeGen = docCheckGen.get(uriStr) ?? 0;
         const doc = await workspace.docAt(uriStr);
         if (!doc || gen !== wsCheckGen) continue;
+        if ((docCheckGen.get(uriStr) ?? 0) !== beforeGen || timers.has(uriStr)) continue;
         const { items, problems } = buildDiagnostics(doc, uri);
         cachedProblems.set(uriStr, problems);
         diagnostics.set(uri, items);
@@ -478,6 +486,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         timers.clear();
         clearTimeout(wsCheckTimer);
         clearTimeout(lensTimer);
+        docCheckGen.clear();
         cachedProblems.clear();
         diagExcludes.clear();
       },
@@ -529,12 +538,25 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       }
     }),
     vscode.workspace.onDidOpenTextDocument(checkDocument),
-    vscode.workspace.onDidChangeTextDocument((e) => scheduleCheck(e.document)),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (!isJsTsDocument(e.document)) return;
+      const key = e.document.uri.toString();
+      if (!workspace.isIndexable(e.document.uri)) {
+        diagnostics.delete(e.document.uri);
+        cachedProblems.delete(key);
+        return;
+      }
+      if (e.contentChanges.length === 0) return;
+      docCheckGen.set(key, ++docCheckSeq);
+      scheduleCheck(e.document);
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => checkDocument(doc)),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       const key = doc.uri.toString();
       clearTimeout(timers.get(key));
       timers.delete(key);
       if (vscode.workspace.getConfiguration('openjs.diagnostics').get<string>('scope', 'open') !== 'workspace') {
+        docCheckGen.delete(key);
         diagnostics.delete(doc.uri);
         cachedProblems.delete(key);
       }

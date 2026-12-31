@@ -230,6 +230,53 @@ suite('OpenJS Integration Suite', () => {
     const registeredCommands = await vscode.commands.getCommands(true);
     assert.ok(registeredCommands.includes('openjs.findUnused'), 'Expected openjs.findUnused command to be registered');
 
+    // Unsaved dirty buffer edits (simulating pending Copilot changes before Accept/Save)
+    // must evaluate and clear stale diagnostics immediately without waiting for save.
+    const origAppText = appDoc.getText();
+    const waitForDiag = async (pred: (diags: vscode.Diagnostic[]) => boolean, timeoutMs = 3000): Promise<vscode.Diagnostic[]> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const list = vscode.languages.getDiagnostics(appDoc.uri).filter((d) => d.source === 'OpenJS');
+        if (pred(list)) return list;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return vscode.languages.getDiagnostics(appDoc.uri).filter((d) => d.source === 'OpenJS');
+    };
+    const replaceFull = async (text: string): Promise<void> => {
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(
+        appDoc.uri,
+        new vscode.Range(appDoc.positionAt(0), appDoc.positionAt(appDoc.getText().length)),
+        text,
+      );
+      assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+    };
+    try {
+      await replaceFull(`${origAppText}\nconst stalePendingLintVar = 123;\n`);
+      assert.strictEqual(appDoc.isDirty, true, 'Expected unsaved dirty buffer');
+      const withLint = await waitForDiag((d) => d.some((x) => x.code === 'unused-variable'));
+      assert.ok(withLint.some((x) => x.code === 'unused-variable'), 'Expected unused-variable diagnostic on dirty buffer');
+
+      // Now fix the lint in-memory (still unsaved / dirty, like a pending Copilot fix before Accept)
+      await replaceFull(`${origAppText}\nexport const fixedPendingVar = 123;\n`);
+      assert.strictEqual(appDoc.isDirty, true, 'Buffer should still be dirty before Accept/Save');
+      const afterFix = await waitForDiag((d) => !d.some((x) => x.code === 'unused-variable'));
+      assert.strictEqual(
+        afterFix.some((x) => x.code === 'unused-variable'),
+        false,
+        'Expected stale unused-variable diagnostic to clear before save',
+      );
+      const mcpDiag = await callTool('openjs_diagnostics', { file: 'src/app.ts' });
+      assert.strictEqual(
+        mcpDiag.structuredContent.diagnostics.some((d: { code: string }) => d.code === 'unused-variable'),
+        false,
+        'Expected live docAt/MCP diagnostics to evaluate the unsaved dirty buffer instead of disk',
+      );
+    } finally {
+      await replaceFull(origAppText);
+      await vscode.commands.executeCommand('workbench.action.files.revert');
+    }
+
     // Tear down session cleanly
     const del = await request('DELETE', { 'Mcp-Session-Id': sessionId });
     assert.strictEqual(del.status, 204);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.3
+
+- **Fresh Diagnostics During Pending Edits**: Prefer live open `TextDocument` buffers over disk in `Workspace.textAt()`, `docAt()`, and `fromDisk()` so unsaved dirty edits (such as pending Copilot changes before Accept) are never shadowed by pre-edit disk files; emit `onDidChangeDeclarations` after disk edits, file deletes/renames, initial workspace scans, and `tsconfig.json` reloads so open editors refresh cross-file and `es-version` diagnostics immediately under `openjs.diagnostics.scope: "open"`; cancel pending debounce timers and guard workspace sweeps with per-URI generation tokens; refresh synchronously on save; and ignore non-indexable virtual diff/snapshot documents in `Workspace.scan()` and TODO highlights.
+- **External Linter Invalidation & Opt-In Live Stdin Mode**: Watch JS/TS files on disk to immediately clear stale `openjs-tools` (ESLint, Biome, Oxlint, `tsc`) diagnostics on external edits (filtering self-save watcher echoes by `mtimeMs`), clear project-wide `tsc` diagnostics on any JS/TS edit, clear stale diagnostics when disabling a linter or editing linter/tsconfig config files, skip publishing stale `onSave` or `openjs.analyseWorkspace` results for dirty/modified buffers, support multi-root workspaces with accurate filtered counts in `openjs.analyseWorkspace`, and add an opt-in `"onType"` debounced `--stdin` linting mode for ESLint and Biome (`openjs.eslint.run` / `openjs.biome.run`, keeping `"onSave"` as the default).
+
 ## 1.4.2
 
 - **Scope- & Role-Aware Dead Code Detection**: Replaced flat identifier counting with an O(n) lexical-scope and syntactic-role analyzer so property keys, member accesses, type members, JSX attributes, and shadowed generics/parameters no longer hide unused imports or locals; catches non-literal, destructured, uninitialized, and write-only variables (`=`, `+=`, `++`) while respecting object rest siblings, `using` / `await using`, JSDoc type references, classic JSX `React` imports, TypeScript declaration merging, script-mode global interface augmentations, and `eval`/`with` safety valves.
