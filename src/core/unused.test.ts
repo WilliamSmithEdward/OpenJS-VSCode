@@ -393,12 +393,13 @@ describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
       main: './out/extension.js',
       bin: { cli: 'dist/cli.js' },
       exports: { '.': { import: './dist/index.mjs' } },
-      scripts: { build: 'node esbuild.js' },
+      scripts: { build: 'node esbuild.js', prep: 'node "./scripts/gen.mjs"' },
     }));
     expect(entries).toContain('src/extension.ts');
     expect(entries).toContain('src/cli.ts');
     expect(entries).toContain('src/index.mts');
     expect(entries).toContain('esbuild.js');
+    expect(entries).toContain('scripts/gen.mjs');
 
     const monoEntries = extractPackageEntryPoints(
       JSON.stringify({ main: './dist/entry.js' }),
@@ -476,13 +477,19 @@ describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
         "import { explicitIdx } from './core/index';",
         "import { publicApi } from './aliased';",
         "import * as ns from './nsMod';",
+        "import * as reExpNs from './reExpNsMod';",
+        "import * as typeofNs from './typeofNsMod';",
         "const cjs = require('./cjsMod');",
+        'export { reExpNs };',
+        'export type WholeNs = typeof typeofNs;',
         'export function main() {',
         '  const init = 1;', // Same name as unused export `init` in `src/common.ts`!
         '  const x: ns.LiveType = { v: 1 };',
         '  return init + explicitIdx() + publicApi() + ns.usedFn() + cjs.usedCjs() + x.v;',
         '}',
       ].join('\n'),
+      'src/reExpNsMod.ts': 'export function keptViaNamespaceReExport() { return 1; }\n',
+      'src/typeofNsMod.ts': 'export function keptViaTypeofNamespace() { return 2; }\n',
       'src/core/index.ts': [
         "export * from './deep';",
         "export { picked as publicPicked } from './selective';",
@@ -534,13 +541,16 @@ describe('Workspace dead-code analysis (unused exports & orphan files)', () => {
     expect(unusedNames).not.toContain('picked');
     expect(unusedNames).toContain('notPicked');
 
-    // Namespace `import * as ns` and CJS `require` track individual property & type accesses
+    // Namespace `import * as ns` and CJS `require` track individual property & type accesses;
+    // re-exported namespaces (`export { reExpNs }`) and `typeof ns` escape whole
     expect(unusedNames).not.toContain('usedFn');
     expect(unusedNames).not.toContain('LiveType');
     expect(unusedNames).toContain('deadFn');
     expect(unusedNames).toContain('DeadType');
     expect(unusedNames).not.toContain('usedCjs');
     expect(unusedNames).toContain('deadCjs');
+    expect(unusedNames).not.toContain('keptViaNamespaceReExport');
+    expect(unusedNames).not.toContain('keptViaTypeofNamespace');
   });
 
   it('tracks side-effect imports, standalone require(), and dynamic import() in unreferencedFiles and importLinks', async () => {

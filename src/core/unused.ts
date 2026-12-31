@@ -142,8 +142,11 @@ export function extractPackageEntryPoints(pkgJsonText: string, prefix = ''): str
   if (pkg.scripts && typeof pkg.scripts === 'object') {
     for (const cmd of Object.values(pkg.scripts as Record<string, unknown>)) {
       if (typeof cmd !== 'string') continue;
-      for (const m of cmd.matchAll(/(?:^|\s)(?:\.\/)?([\w./-]+\.[cm]?[jt]sx?)\b/g)) {
-        add(m[1]);
+      for (const rawTok of cmd.split(/\s+/)) {
+        const tok = rawTok.replace(/^['"]+|['"]+$/g, '');
+        if (/\.[cm]?[jt]sx?$/i.test(tok) && /^[\w./-]+$/.test(tok)) {
+          add(tok);
+        }
       }
     }
   }
@@ -200,6 +203,15 @@ interface NamespaceUsage {
   escapesWhole: boolean;
 }
 
+function isIdentChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  return (ch >= 'a' && ch <= 'z')
+    || (ch >= 'A' && ch <= 'Z')
+    || (ch >= '0' && ch <= '9')
+    || ch === '_'
+    || ch === '$';
+}
+
 /**
  * Inspects how a namespace import (`import * as ns`) or CommonJS `const lib = require(...)`
  * binding is accessed inside a file. Non-computed member reads, object destructuring,
@@ -209,10 +221,6 @@ interface NamespaceUsage {
 function inspectNamespaceUsage(doc: Doc, localName: string): NamespaceUsage {
   const usedProps = new Set<string>();
   let escapesWhole = false;
-
-  const escaped = localName.replace(/\$/g, '\\$');
-  const typeMemberRe = new RegExp(`(?<![\\w$.])${escaped}\\s*\\.\\s*([A-Za-z_$][\\w$]*)`, 'g');
-  const typeBareRe = new RegExp(`(?<![\\w$.])${escaped}(?![\\w$])`);
 
   const readPatternProps = (pat: ObjectPattern): void => {
     for (const prop of pat.props) {
@@ -267,14 +275,30 @@ function inspectNamespaceUsage(doc: Doc, localName: string): NamespaceUsage {
 
     if (node.kind === 'TypeNode') {
       if (node.names.some((id) => id.name === localName)) {
-        typeMemberRe.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = typeMemberRe.exec(node.text)) !== null) {
-          usedProps.add(m[1]);
-        }
-        const stripped = node.text.replace(typeMemberRe, '');
-        if (typeBareRe.test(stripped)) {
-          escapesWhole = true;
+        const text = node.text;
+        let idx = text.indexOf(localName);
+        while (idx >= 0) {
+          const prev = idx > 0 ? text[idx - 1] : undefined;
+          const afterIdx = idx + localName.length;
+          const next = text[afterIdx];
+          if (!isIdentChar(prev) && prev !== '.' && !isIdentChar(next)) {
+            let p = afterIdx;
+            while (p < text.length && (text[p] === ' ' || text[p] === '\t' || text[p] === '\r' || text[p] === '\n')) p++;
+            if (text[p] === '.') {
+              p++;
+              while (p < text.length && (text[p] === ' ' || text[p] === '\t' || text[p] === '\r' || text[p] === '\n')) p++;
+              const propStart = p;
+              while (p < text.length && isIdentChar(text[p])) p++;
+              if (p > propStart) {
+                usedProps.add(text.slice(propStart, p));
+              } else {
+                escapesWhole = true;
+              }
+            } else {
+              escapesWhole = true;
+            }
+          }
+          idx = text.indexOf(localName, afterIdx);
         }
       }
       return;
@@ -288,7 +312,7 @@ function inspectNamespaceUsage(doc: Doc, localName: string): NamespaceUsage {
         if (parent.kind === 'ObjectPatternProp' && !parent.computed && !parent.shorthand && parent.key === node) return;
         if (parent.kind === 'TypeMember' && parent.name === node) return;
         if (parent.kind === 'JsxAttr' && parent.name === node) return;
-        if (parent.kind === 'ExportSpecifier' && parent.exported === node) return;
+        if (parent.kind === 'ExportSpecifier' && parent.exported === node && parent.local !== node) return;
         if ((parent.kind === 'FieldDef' || parent.kind === 'MethodDef') && !parent.computed && parent.name === node) return;
         if ((parent.kind === 'FunctionDecl' || parent.kind === 'ClassDecl' || parent.kind === 'InterfaceDecl' || parent.kind === 'TypeAliasDecl' || parent.kind === 'EnumDecl') && parent.name === node) return;
       }
