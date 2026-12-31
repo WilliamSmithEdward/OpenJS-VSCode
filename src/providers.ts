@@ -1345,7 +1345,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
 
       type UnusedPickItem = vscode.QuickPickItem & { file?: string; line?: number; column?: number };
 
-      const runAudit = async (ignoreTests: boolean) => vscode.window.withProgress(
+      const runAudit = async (ignoreTests: boolean, externalSignal?: AbortSignal) => vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
           title: vscode.l10n.t('Scanning workspace for unused and dead code...'),
@@ -1353,6 +1353,9 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         },
         async (_progress, token) => {
           const ac = new AbortController();
+          const onExternalAbort = (): void => ac.abort();
+          if (externalSignal?.aborted) ac.abort();
+          externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
           const sub = token.onCancellationRequested(() => ac.abort());
           try {
             return await findWorkspaceUnused(host, {
@@ -1364,6 +1367,7 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
               signal: ac.signal,
             });
           } finally {
+            externalSignal?.removeEventListener('abort', onExternalAbort);
             sub.dispose();
           }
         },
@@ -1473,10 +1477,18 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
       };
       updatePicker(result);
 
+      let qpDisposed = false;
+      let toggleAc: AbortController | undefined;
+
       qp.onDidTriggerButton(async () => {
+        if (qpDisposed) return;
+        toggleAc?.abort();
+        const ac = new AbortController();
+        toggleAc = ac;
         ignoreTests = !ignoreTests;
         qp.busy = true;
-        const next = await runAudit(ignoreTests);
+        const next = await runAudit(ignoreTests, ac.signal);
+        if (qpDisposed || toggleAc !== ac) return;
         qp.busy = false;
         if (!next.cancelled) {
           result = next;
@@ -1495,7 +1507,12 @@ export function registerProviders(workspace: Workspace, tools: Tools): vscode.Di
         await vscode.window.showTextDocument(vscode.Uri.parse(targetUri), { selection: range });
       });
 
-      qp.onDidHide(() => qp.dispose());
+      qp.onDidHide(() => {
+        qpDisposed = true;
+        toggleAc?.abort();
+        toggleAc = undefined;
+        qp.dispose();
+      });
       qp.show();
     }),
 
