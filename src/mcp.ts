@@ -254,7 +254,12 @@ export function registerMcp(
   };
 
   const ensureServer = async (): Promise<McpServer> => {
-    if (liveServer) return liveServer;
+    if (liveServer) {
+      if (liveServer.listening) return liveServer;
+      liveServer.dispose();
+      liveServer = undefined;
+      serverPromise = undefined;
+    }
     if (!serverPromise) {
       const gen = serverGen;
       serverPromise = McpServer.start({
@@ -277,6 +282,14 @@ export function registerMcp(
     return serverPromise;
   };
 
+  const makeDefinition = (server: McpServer): unknown =>
+    new McpHttpServerDefinition!(
+      vscode.l10n.t('OpenJS'),
+      vscode.Uri.parse(server.url),
+      { Authorization: `Bearer ${server.token}` },
+      `${version}+${server.port}`,
+    );
+
   const providerDisposable = register.call(runtime.lm, OPENJS_MCP_PROVIDER_ID, {
     onDidChangeMcpServerDefinitions: changed.event,
     async provideMcpServerDefinitions(): Promise<unknown[]> {
@@ -285,17 +298,15 @@ export function registerMcp(
         return [];
       }
       const server = await ensureServer();
-      return [
-        new McpHttpServerDefinition(
-          vscode.l10n.t('OpenJS'),
-          vscode.Uri.parse(server.url),
-          { Authorization: `Bearer ${server.token}` },
-          version,
-        ),
-      ];
+      return [makeDefinition(server)];
     },
-    resolveMcpServerDefinition(server: unknown): unknown {
-      return server;
+    async resolveMcpServerDefinition(): Promise<unknown> {
+      if (disposed || !isMcpEnabled()) {
+        stopServer();
+        return undefined;
+      }
+      const server = await ensureServer();
+      return makeDefinition(server);
     },
   });
 

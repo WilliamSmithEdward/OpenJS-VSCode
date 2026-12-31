@@ -114,6 +114,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   const changed = new vscode.EventEmitter<void>();
   let detectedVersion: string | undefined;
   let activeExe = nodeExecutable();
+  let probedNode = false;
 
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusBar.command = 'openjs.openSettings';
@@ -125,7 +126,18 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
   indexStatus.name = vscode.l10n.t('OpenJS Index');
   indexStatus.command = { title: vscode.l10n.t('Reindex'), command: 'openjs.reindex' };
 
+  const hasJsTsActivity = (): boolean =>
+    workspace.counts().files > 0 || vscode.workspace.textDocuments.some(isJsTsDocument);
+
+  const refreshStatus = async (): Promise<void> => {
+    probedNode = true;
+    activeExe = nodeExecutable();
+    detectedVersion = await probeNodeVersion(activeExe);
+    updateStatusUi();
+  };
+
   const updateStatusUi = (): void => {
+    const active = hasJsTsActivity();
     const configuredTarget = vscode.workspace.getConfiguration('openjs.js').get<string>('target', '').trim();
     const target = configuredTarget || workspace.index.tsconfig.target || 'ES2025';
     const label = detectedVersion ? `Node ${detectedVersion}` : vscode.l10n.t('Node.js not found');
@@ -144,7 +156,12 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
       + `${indexed}${stubNote}\n\n`
       + `_${vscode.l10n.t('Click to open OpenJS Settings')}_`,
     );
-    statusBar.show();
+    if (active) {
+      statusBar.show();
+      if (!probedNode) void refreshStatus();
+    } else {
+      statusBar.hide();
+    }
     targetStatus.text = target;
     targetStatus.detail = configuredTarget
       ? vscode.l10n.t('From openjs.js.target')
@@ -160,13 +177,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     changed.fire();
   };
 
-  const refreshStatus = async (): Promise<void> => {
-    activeExe = nodeExecutable();
-    detectedVersion = await probeNodeVersion(activeExe);
-    updateStatusUi();
-  };
-
-  void refreshStatus();
+  updateStatusUi();
 
   const needsTrust = new Set(['openjs.runFile', 'openjs.startRepl', 'openjs.debugFile', 'openjs.profileFile', 'openjs.analyseWorkspace', 'openjs.npm']);
   const settingsAction = GROUPS.find((g) => g.label === 'Workspace')?.actions.find((a) => a.command === 'openjs.openSettings');
@@ -176,6 +187,7 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     onDidChangeTreeData: changed.event,
     getChildren(row) {
       if (!row) {
+        if (!probedNode) void refreshStatus();
         const counts = workspace.counts();
         const statusRows: Row[] = [
           {
@@ -260,8 +272,13 @@ export function registerLaunchpad(workspace: Workspace, log: vscode.LogOutputCha
     targetStatus,
     indexStatus,
     workspace.onDidChange(() => updateStatusUi()),
-    vscode.window.onDidChangeActiveTextEditor(() => changed.fire()),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => void refreshStatus()),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (isJsTsDocument(doc)) updateStatusUi();
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => updateStatusUi()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      if (hasJsTsActivity() || probedNode) void refreshStatus();
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('openjs.node')) void refreshStatus();
       else if (e.affectsConfiguration('openjs.js.target')) updateStatusUi();

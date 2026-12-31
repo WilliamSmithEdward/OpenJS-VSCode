@@ -2,7 +2,7 @@
   "name": "openjs",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "publisher": "WilliamSmithE",
   "license": "MIT",
   "repository": {
@@ -45,12 +45,15 @@
   "main": "./out/extension.js",
   "l10n": "./l10n",
   "activationEvents": [
+    "onStartupFinished",
     "onLanguage:javascript",
     "onLanguage:javascriptreact",
     "onLanguage:typescript",
     "onLanguage:typescriptreact",
     "workspaceContains:package.json",
     "workspaceContains:tsconfig.json",
+    "workspaceContains:jsconfig.json",
+    "workspaceContains:**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}",
     "onDebugResolve:openjs"
   ],
   "capabilities": {
@@ -64,7 +67,8 @@
         "openjs.biome.command",
         "openjs.oxlint.command",
         "openjs.tsc.command",
-        "openjs.prettier.command"
+        "openjs.prettier.command",
+        "openjs.mcp.enabled"
       ]
     }
   },
